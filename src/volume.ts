@@ -124,7 +124,6 @@ uniform mat4 unproject;
 uniform vec3 sun;
 uniform vec4 lines; // the eye in the frame of the ground's grid lines
 uniform float height, ground, minDbz, strength, pixel, haze;
-uniform bool plane;
 in vec2 ndc;
 out vec4 outColor;
 
@@ -215,34 +214,31 @@ void main() {
     float dbz = rain.x;
     if (dbz >= minDbz) {
       float seen = rain.y; // fades out where the beam passed overhead
-      // Air between you and the storm pales it. Over a photo the real haze is already there, so thin the storm instead.
-      float crisp = exp(-t / haze), show = plane ? 1.0 : crisp;
+      float crisp = exp(-t / haze); // air between you and the storm pales it
       if (before < minDbz && clear > 0.2) { // past that, rain in front hides it; entering the storm: a lit skin gives it one clear outline
         float back = stride * clamp((dbz - minDbz) / max(dbz - before, 0.01), 0.0, 1.0);
         vec3 n = -normalize(slope(p - dir * back, w) + 1e-5);
         float light = 0.78 + 0.35 * max(dot(n, sun), 0.0) + 0.08 * n.y;
         float skin = mix(0.1, 0.55, pow(1.0 - abs(dot(n, dir)), 2.0)) * seen * crisp; // distant outlines would pile up into a line along the horizon
         skin *= clear;
-        edge += open * skin * mix(HORIZON, light * colour(minDbz), plane ? crisp : 1.0); open *= 1.0 - skin;
+        edge += open * skin * mix(HORIZON, light * colour(minDbz), crisp); open *= 1.0 - skin;
       }
       // Stronger rain is denser, so cores glow through the lighter rain around them.
       float dense = 0.035 + 0.5 * pow(clamp((dbz - 18.0) / 42.0, 0.0, 1.3), 2.5);
       dense *= smoothstep(0.0, 6.0, dbz - minDbz) * 0.85 + 0.15; // thins out toward the edge
-      float a = (1.0 - exp(-dense * seen * stride)) * show;
-      sum += clear * a * mix(HORIZON, colour(dbz), plane ? crisp : 1.0); clear *= 1.0 - a;
+      float a = 1.0 - exp(-dense * seen * stride);
+      sum += clear * a * mix(HORIZON, colour(dbz), crisp); clear *= 1.0 - a;
     }
     before = dbz;
   }
   // Outlines belong against the sky. Inside or in front of heavier rain they only clutter it.
   float bare = clear * clear;
-  outColor = vec4(sum + edge * bare, 1.0 - clear * (1.0 - (1.0 - open) * bare)) * strength;
-  if (plane) {
-    vec3 behind = hit < 1e5 ? floorColour(dir, hit) : mix(HORIZON, ZENITH, 1.0 - exp(-max(dir.y + 2.0 * sqrt(height * BEND), 0.0) * 4.0));
-    outColor = vec4(outColor.rgb + (1.0 - outColor.a) * behind, 1.0);
-  }
+  vec4 storm = vec4(sum + edge * bare, 1.0 - clear * (1.0 - (1.0 - open) * bare)) * strength;
+  vec3 behind = hit < 1e5 ? floorColour(dir, hit) : mix(HORIZON, ZENITH, 1.0 - exp(-max(dir.y + 2.0 * sqrt(height * BEND), 0.0) * 4.0));
+  outColor = vec4(storm.rgb + (1.0 - storm.a) * behind, 1.0);
 }`;
 
-export interface View { strength: number; minDbz: number; plane: boolean; pixel: number; origin: { lat: number; lon: number } }
+export interface View { strength: number; minDbz: number; pixel: number; origin: { lat: number; lon: number } }
 
 /** Draws the storms, ground and sky over the whole screen. */
 export class StormView {
@@ -256,14 +252,13 @@ export class StormView {
     nearShade: { value: new THREE.DataTexture(new Uint8Array(4), 1, 1) }, farShade: { value: new THREE.DataTexture(new Uint8Array(4), 1, 1) },
     ramp: { value: rampTexture() }, unproject: { value: new THREE.Matrix4() }, sun: { value: new THREE.Vector3(-0.75, 0.6, 0.1).normalize() },
     lines: { value: new THREE.Vector4() }, height: { value: 0 }, ground: { value: 0 }, minDbz: { value: 20 }, strength: { value: 1 },
-    pixel: { value: 0.001 }, haze: { value: 85 }, plane: { value: true },
+    pixel: { value: 0.001 }, haze: { value: 85 },
   };
 
   constructor() {
     for (const t of [this.uniforms.nearRain.value, this.uniforms.farRain.value]) setUp(t);
     const material = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3, uniforms: this.uniforms, vertexShader, fragmentShader, transparent: true, depthTest: false, depthWrite: false,
-      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+      glslVersion: THREE.GLSL3, uniforms: this.uniforms, vertexShader, fragmentShader, depthTest: false, depthWrite: false,
     });
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
@@ -302,7 +297,7 @@ export class StormView {
     for (const which of ['near', 'far'] as const) { const l = this.layers[which]; if (l) u[which].value.frame.set(...frame(l, eye)); }
     u.lines.value.set(...frame(view.origin, eye));
     u.height.value = eye.height; u.ground.value = eye.ground; u.minDbz.value = view.minDbz; u.strength.value = view.strength;
-    u.pixel.value = view.pixel; u.plane.value = view.plane;
+    u.pixel.value = view.pixel;
     u.haze.value = 85 + 4.5 * eye.height; // the air is thinner up high
   }
 }

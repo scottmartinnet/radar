@@ -1,50 +1,37 @@
+import './md';
 import * as THREE from 'three';
 import { RAD, toLocal } from './geo';
 import type { FarJob, FarReply } from './far.worker';
 import type { Motion } from './grid';
 import { attachGestures } from './gestures';
 import { NationMap, type Spot } from './map';
-import { choose as chooseCuts, liveCuts, type Cut } from './live';
+import { choose, liveCuts, type Cut } from './live';
 import { COMPOSITE, HEIGHTS, latestComposite, latestStamp, layerUrl, product, timeOf, type Mosaic } from './mosaic';
-import { EYE_KM, Nav } from './nav';
+import { Nav } from './nav';
 import type { Hold, Job, Reply } from './near.worker';
 import { run } from './pool';
 import { CURVE, StormView, march, rampCss, type Eye } from './volume';
-import { STATIONS, groundAt, near } from './stations';
+import { groundAt, near } from './stations';
 
-interface Scene {
-  title: string; photo: string; credit: string; source: string; time: string; lat: number; lon: number; altM: number;
-  headingDeg: number; pitchDeg: number; focal35mm: number; aspect: number; mosaic: string;
-  /** Where in each scan file the useful turns of the dish are, as byte ranges; `start` is the length of the opening piece. */
-  scans: { name: string; start: number; cuts: [number, number][] }[];
-}
 const MI = 0.621371, FT = 3280.84;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const base = 'data/columbus-2024-08-17/';
-const info: Scene = await (await fetch(base + 'scene.json')).json();
 
 const stage = $('stage'), canvas = $<HTMLCanvasElement>('view'), marks = $<HTMLCanvasElement>('marks');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 400);
 camera.rotation.order = 'YXZ';
-const photo = await new THREE.TextureLoader().loadAsync(base + info.photo);
-photo.colorSpace = THREE.SRGBColorSpace;
 const storm = new StormView();
 scene.add(storm.mesh);
-// 35 mm equivalents are by diagonal; the photo is 3:4.
-const half = 21.63 / info.focal35mm, photoFov = (2 * Math.atan(half / Math.hypot(1, info.aspect))) / RAD;
-let photoMode = false, national = false, dHeading = 0, pitch = info.pitchDeg;
-const nav = new Nav(info.lat, info.lon, info.headingDeg);
-const heading = () => (photoMode ? info.headingDeg + dHeading : nav.heading);
+let national = false;
+const nav = new Nav(39.8, -98.6, 0);
 /** Vertical field of view when flying; wider on tall phone screens so storms still fit across. */
 const flyFov = () => (stage.clientHeight > stage.clientWidth ? 72 : 55);
-const eye = (): Eye => (photoMode
-  ? { lat: info.lat, lon: info.lon, height: EYE_KM, ground: info.altM / 1000 }
-  : { lat: nav.lat, lon: nav.lon, height: nav.height, ground: groundAt(nav.lat, nav.lon) });
-let origin = { lat: info.lat, lon: info.lon };
+const eye = (): Eye => ({ lat: nav.lat, lon: nav.lon, height: nav.height, ground: groundAt(nav.lat, nav.lon) });
+let origin: Spot = { lat: nav.lat, lon: nav.lon };
+/** Weakest rain drawn, and how solid storms look (0-1). */
+let minDbz = 20, strength = 0.85;
 
-let drag: { x: number; y: number } | null = null;
 let queued = false;
 const redraw = () => { if (!queued) { queued = true; requestAnimationFrame(draw); } };
 
@@ -60,37 +47,23 @@ function draw() {
     pace = Math.max(0.5, Math.min(1, pace * (took > 40 ? 0.93 : took < 24 ? 1.03 : 1)));
   }
   queued = false;
-  let w = stage.clientWidth, h = stage.clientHeight, left = 0, top = 0;
-  if (photoMode) {
-    const W = w, H = h;
-    if (w / h > info.aspect) w = h * info.aspect; else h = w / info.aspect;
-    left = (W - w) / 2; top = (H - h) / 2;
-  }
-  const ratio = drag || moving() ? Math.round(pace * 8) / 8 : still; // coarser while moving, sharp when still
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const ratio = moving() ? Math.round(pace * 8) / 8 : still; // coarser while moving, sharp when still
   const fine = Math.min(devicePixelRatio, 2), size = `${w} ${h} ${ratio}`; // the compass marks stay sharp
   if (size !== sized) { // resizing throws the canvases away, so only when needed
     sized = size;
     renderer.setPixelRatio(ratio); renderer.setSize(w, h);
     marks.width = w * fine; marks.height = h * fine; marks.style.width = `${w}px`; marks.style.height = `${h}px`;
   }
-  for (const c of [canvas, marks]) { c.style.left = `${left}px`; c.style.top = `${top}px`; }
-  camera.aspect = w / h; camera.fov = photoMode ? photoFov : flyFov();
-  camera.rotation.set((photoMode ? pitch : nav.pitch) * RAD, -heading() * RAD, 0);
+  camera.aspect = w / h; camera.fov = flyFov();
+  camera.rotation.set(nav.pitch * RAD, -nav.heading * RAD, 0);
   camera.updateProjectionMatrix(); camera.updateMatrixWorld();
-  scene.background = photoMode ? photo : null;
-  const strength = +$<HTMLInputElement>('opacity').value;
-  const min = +$<HTMLInputElement>('min').value;
-  map.setMin(min);
-  storm.update(camera, eye(), { origin, strength, minDbz: min, plane: !photoMode, pixel: (camera.fov * RAD) / (h * ratio) });
+  storm.update(camera, eye(), { origin, strength, minDbz, pixel: (camera.fov * RAD) / (h * ratio) });
   renderer.render(scene, camera);
   drawMarks(w, h, fine);
-  $('heading-out').textContent = `${heading().toFixed(1)}° (${dHeading >= 0 ? '+' : ''}${dHeading.toFixed(1)}°)`;
   $('altitude-out').textContent = nav.grounded ? 'Ground' : `${(+(nav.height * FT).toPrecision(2)).toLocaleString()} ft`;
   altitude.value = String(nav.level);
   $('needle').style.transform = `rotate(${-nav.heading}deg)`;
-  $('pitch-out').textContent = `${pitch.toFixed(1)}°`;
-  $('min-out').textContent = `${min} dBZ`;
-  $('opacity-out').textContent = `${Math.round(strength * 100)}%`;
 }
 
 /** Horizon line with compass bearings. */
@@ -119,34 +92,8 @@ function drawMarks(w: number, h: number, ratio: number) {
   g.stroke();
 }
 
-function setMode(next: boolean) {
-  photoMode = next;
-  $('photo-mode').setAttribute('aria-pressed', String(next)); $('look-mode').setAttribute('aria-pressed', String(!next));
-  document.body.classList.toggle('fly', !next);
-  redraw();
-}
-$('photo-mode').onclick = () => setMode(true);
-$('look-mode').onclick = () => setMode(false);
-const slider = (id: string, set: (v: number) => void) => { $<HTMLInputElement>(id).oninput = (e) => { set(+(e.target as HTMLInputElement).value); redraw(); }; };
-slider('heading', (v) => { dHeading = v; }); slider('pitch', (v) => { pitch = v; }); slider('opacity', () => {}); slider('min', () => {});
-$('ramp').style.background = rampCss();
-const syncSliders = () => { $<HTMLInputElement>('heading').value = String(dHeading); $<HTMLInputElement>('pitch').value = String(pitch); };
-$('reset').onclick = () => { dHeading = 0; pitch = info.pitchDeg; syncSliders(); redraw(); };
-syncSliders();
-
-// Drag moves the radar over the photo.
-canvas.style.touchAction = 'none';
-canvas.onpointerdown = (e) => { if (!photoMode) return; drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); };
-canvas.onpointerup = canvas.onpointercancel = () => { drag = null; redraw(); };
-canvas.onpointermove = (e) => {
-  if (!drag) { if (!moving()) probe(e); return; }
-  const scale = camera.fov / canvas.clientHeight, dx = (e.clientX - drag.x) * scale, dy = (e.clientY - drag.y) * scale;
-  drag = { x: e.clientX, y: e.clientY };
-  dHeading = Math.max(-40, Math.min(40, dHeading - dx)); pitch = Math.max(-10, Math.min(60, pitch + dy)); syncSliders();
-  redraw();
-};
 const moving = attachGestures(canvas, nav, {
-  active: () => !photoMode && !national, changed: () => { redraw(); moved(); }, degPerPx: () => camera.fov / canvas.clientHeight,
+  active: () => !national, changed: () => { $('probe').textContent = ''; redraw(); moved(); }, degPerPx: () => camera.fov / canvas.clientHeight,
   aim: (p) => {
     const k = Math.tan((camera.fov / 2) * RAD) / (canvas.clientHeight / 2);
     return [(p.x - canvas.clientWidth / 2) * k, (canvas.clientHeight / 2 - p.y) * k];
@@ -156,36 +103,32 @@ const altitude = $<HTMLInputElement>('altitude');
 altitude.oninput = () => { nav.setLevel(+altitude.value); redraw(); };
 $('compass').onclick = () => { nav.faceNorth(); redraw(); };
 
-let probing = 0;
-function probe(e: PointerEvent) {
-  cancelAnimationFrame(probing);
-  const x = (e.offsetX / canvas.clientWidth) * 2 - 1, y = 1 - (e.offsetY / canvas.clientHeight) * 2;
-  probing = requestAnimationFrame(() => {
-    const d = new THREE.Vector3(x, y, 0.5).unproject(camera).normalize();
-    const hit = march(storm.layers, eye(), [d.x, d.y, -d.z], +$<HTMLInputElement>('min').value);
-    $('probe').textContent = hit
-      ? `Nearest edge ${(hit.km * MI).toFixed(0)} mi away, bearing ${((Math.atan2(d.x, -d.z) / RAD + 360) % 360).toFixed(0)}°, `
-        + `${(Math.round((hit.altKm * FT) / 1000) * 1000).toLocaleString()} ft up. Strongest along this line: ${hit.max.toFixed(0)} dBZ.`
-        + (hit.seen < 0.5 ? ' Mostly below the radar beam, so this part is a guess.' : '')
-      : 'No radar return here.';
-  });
-}
+/** Tap a storm to measure it. */
+let pressed = { x: 0, y: 0 };
+canvas.addEventListener('pointerdown', (e) => { pressed = { x: e.clientX, y: e.clientY }; });
+canvas.onclick = (e) => {
+  if (Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) > 6) return; // that was a drag
+  const d = new THREE.Vector3((e.offsetX / canvas.clientWidth) * 2 - 1, 1 - (e.offsetY / canvas.clientHeight) * 2, 0.5).unproject(camera).normalize();
+  const hit = march(storm.layers, eye(), [d.x, d.y, -d.z], minDbz);
+  $('probe').textContent = hit
+    ? `${(hit.km * MI).toFixed(0)} mi away, ${(Math.round((hit.altKm * FT) / 1000) * 1000).toLocaleString()} ft up, as strong as ${hit.max.toFixed(0)} dBZ.`
+      + (hit.seen < 0.5 ? ' Mostly below the radar beam, so partly a guess.' : '')
+    : 'No rain there.';
+};
 
 const status = (text: string) => { $('status').textContent = text; };
-const link = document.createElement('a'); link.href = info.source; link.textContent = info.credit;
-$('credit').append(link);
+/** A message that goes away by itself. */
+const notice = (text: string) => { status(text); setTimeout(() => { if ($('status').textContent === text) status(''); }, 6000); };
 new ResizeObserver(redraw).observe(stage);
 
-interface Place { lat: number; lon: number; title: string; heading: number }
-interface Point { lat: number; lon: number }
-const apart = (a: Point, b: Point) => Math.hypot(...toLocal(a.lat, a.lon, b.lat, b.lon));
+const apart = (a: Spot, b: Spot) => Math.hypot(...toLocal(a.lat, a.lon, b.lat, b.lon));
 
 /** Changes with every new place, so late answers about the last one are dropped. */
-let id = 0, demo = false;
+let id = 0;
 /** Where the detailed scans are centred. They follow you, but only once you pause: each is several MB. */
-let centre: Point | null = null, wanted = '';
-let shown: { sites: string[]; motion: Motion; scanned: number; rain: boolean } | null = null;
-let farTime = 0, mapTime = 0, farAsked: Point | null = null, farChecked = 0, mapChecked = 0;
+let centre: Spot | null = null, wanted = '';
+let shown: { motion: Motion; scanned: number; rain: boolean } | null = null;
+let farTime = 0, mapTime = 0, farAsked: Spot | null = null, farChecked = 0, mapChecked = 0;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -196,7 +139,7 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
   if ('error' in data) { wanted = ''; status(`Radar failed: ${data.error}`); return; }
   if (!national) status('');
   storm.set('near', { lat: data.lat, lon: data.lon, grid: data.volume });
-  shown = { sites: sent, scanned: data.scanned, rain: data.rain, motion: data.motion };
+  shown = { scanned: data.scanned, rain: data.rain, motion: data.motion };
   describe(); redraw(); askFar(false);
 };
 
@@ -208,7 +151,7 @@ farWorker.onmessage = ({ data }: MessageEvent<FarReply>) => {
   farTime = data.grid ? data.time : 0;
   describe(); redraw();
 };
-/** The mosaic the worker holds, and the newest live one we know of. */
+/** The mosaic the worker holds, and the newest one we know of. */
 let farHeld = '', farLatest = '', farQueue = Promise.resolve();
 /** Recut the distant storms around you; `check` also looks for a newer national mosaic. */
 function askFar(check: boolean) {
@@ -218,8 +161,8 @@ function askFar(check: boolean) {
   farQueue = farQueue.then(async () => {
     if (mine !== id) return;
     try {
-      if (!demo && (check || !farLatest)) farLatest = await latestStamp() ?? farLatest;
-      const stamp = demo ? info.mosaic : farLatest;
+      if (check || !farLatest) farLatest = await latestStamp() ?? farLatest;
+      const stamp = farLatest;
       if (!stamp) throw new Error('The national mosaic has no recent data');
       if (stamp !== farHeld) {
         const levels = await Promise.all(HEIGHTS.map((h) => run('layer', { url: layerUrl(product(h), stamp) })));
@@ -227,40 +170,35 @@ function askFar(check: boolean) {
         farHeld = stamp;
       }
       if (mine !== id) return;
-      farWorker.postMessage({ id, ...at, motion: shown?.motion ?? { east: 0, north: 0 }, time: demo ? Date.parse(info.time) : Date.now() } satisfies FarJob);
+      farWorker.postMessage({ id, ...at, motion: shown?.motion ?? { east: 0, north: 0 }, time: Date.now() } satisfies FarJob);
     } catch (e) {
       if (mine === id) { farChecked = 0; farAsked = null; status(`Distant storms failed: ${message(e)}`); }
     }
   });
 }
 
+/** The panel at the top: where you are, how old the picture is, and which way storms are going. */
 function describe() {
-  const age = (t: number) => { const m = Math.max(0, Math.round((Date.now() - t) / 60e3)); return m < 1 ? 'under a minute old' : `${m} min old`; };
+  const age = (t: number) => { const m = Math.max(0, Math.round((Date.now() - t) / 60e3)); return m < 1 ? 'Under a minute old' : `${m} min old`; };
   if (national) {
-    $('facts').textContent = 'Click or tap a place to see its storms in 3D. Drag to move, scroll or pinch to zoom.'
-      + (mapTime ? ` Colours show the strongest rain at any height, ${age(mapTime)}. Darker areas are out of radar range.` : '');
+    $('title').textContent = 'Tap a place to see it in 3D';
+    $('facts').textContent = mapTime ? age(mapTime) : '';
     return;
   }
-  if (!shown) { $('facts').textContent = ''; return; }
-  const names = shown.sites.map((s) => STATIONS.find((x) => x.id === s)?.name ?? s).join(' and ');
+  $('title').textContent = title;
+  if (!shown) { $('facts').textContent = farTime ? age(farTime) : ''; return; }
   const { east, north } = shown.motion, mph = Math.hypot(east, north) * 3600 * MI;
-  $('facts').textContent = [
-    shown.rain ? '' : 'No rain within about 55 miles.',
-    mph > 1 && shown.rain ? `Storms moving toward ${((Math.atan2(east, north) / RAD + 360) % 360).toFixed(0)}° at ${mph.toFixed(0)} mph.` : '',
-    `Detail from ${names}${demo ? '' : `, ${age(shown.scanned)}`}.`,
-    farTime ? `Distant storms from the national mosaic${demo ? '' : `, ${age(farTime)}`}.` : '',
-    'Large grid squares are 10 miles; the white dot is ' + (where.value === 'spot' ? 'the place you picked.' : 'your starting point.'),
-  ].filter(Boolean).join(' ');
+  const toward = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round((Math.atan2(east, north) / RAD + 360) / 45) % 8];
+  $('facts').textContent = `${age(shown.scanned)} · ` + (!shown.rain ? 'No rain within about 55 miles' : mph > 1 ? `Storms moving ${toward} at ${mph.toFixed(0)} mph` : 'Storms barely moving');
 }
 
 const map = new NationMap($<HTMLCanvasElement>('map'), (at, covered) => {
   const [station] = near(at.lat, at.lon);
-  if (!covered && !station) { $('note').textContent = 'No US weather radar covers that spot.'; return; }
-  where.value = 'spot'; $('note').textContent = '';
-  void go({ ...at, title: station ? `Near ${station.name}` : 'Chosen place', heading: 0 }, false, at);
+  if (!covered && !station) { notice('No US weather radar covers that spot.'); return; }
+  void go(at, station ? `Near ${station.name}` : 'Chosen place');
 });
 const FAR_EVERY = 5 * 60e3, MAP_EVERY = 2 * 60e3;
-let place = { title: '', where: '' };
+let title = '';
 async function askNation() {
   mapChecked = Date.now();
   if (!mapTime) status('Loading the national map…');
@@ -276,49 +214,41 @@ async function askNation() {
 }
 /** Switch between the national map and the 3D view, optionally closing in on a place. */
 function setNation(next: boolean, to?: Spot) {
-  if (next && !national) { place.where = where.value; map.here = centre && { lat: nav.lat, lon: nav.lon }; }
+  if (next) map.here = centre && { lat: nav.lat, lon: nav.lon };
   national = next;
-  document.body.classList.toggle('national', next); document.body.classList.toggle('placed', !!centre);
-  $('nation').textContent = next ? 'Back to 3D' : 'National map';
-  $('title').textContent = next ? 'National map' : place.title;
+  document.body.classList.toggle('national', next);
+  const button = $('nation'), label = !next ? 'National map' : centre ? 'Back to 3D' : 'National map, showing now';
+  button.classList.toggle('on', next); button.ariaLabel = button.title = label;
+  $('probe').textContent = '';
   status('');
   if (next) { map.show(); if (Date.now() - mapChecked > MAP_EVERY) void askNation(); } else map.hide(to);
   describe();
 }
 $('nation').onclick = () => {
-  $('note').textContent = '';
-  if (!national) { const from = where.value; choose('nation'); place.where = from; return; }
-  setNation(false); remember(place.where); redraw(); void refresh();
+  if (!national) setNation(true);
+  else if (centre) { setNation(false); redraw(); void refresh(); }
 };
 
-/** Show a place, with the newest scans kept up to date, or the demo's fixed ones. */
-async function go(next: Place, isDemo = false, from?: Spot) {
+/** Show a place in 3D, and keep its scans up to date. */
+async function go(at: Spot, name: string) {
   ++id;
   stop.abort(); stop = new AbortController(); // skip downloads for the last place
-  demo = isDemo; shown = null; wanted = ''; farTime = 0;
-  origin = centre = { lat: next.lat, lon: next.lon };
+  shown = null; wanted = ''; farTime = 0;
+  origin = centre = { ...at };
   storm.set('near', null); storm.set('far', null);
-  $('probe').textContent = 'Point at a storm for its distance and height.';
-  nav.reset(next.lat, next.lon, next.heading);
-  if (from) nav.move(0, -Math.min(40, nav.height / Math.tan(-nav.pitch * RAD))); // step back so the picked place is in the middle of the view
-  place.title = next.title;
-  document.body.classList.toggle('demo', demo);
-  if (!demo) setMode(false);
-  setNation(false, from);
+  nav.reset(at.lat, at.lon, 0);
+  nav.move(0, -Math.min(40, nav.height / Math.tan(-nav.pitch * RAD))); // step back so the place is in the middle of the view
+  title = name;
+  setNation(false, at);
   describe(); redraw(); status('Finding radar scans…');
-  askFar(!demo && Date.now() - farChecked > FAR_EVERY);
-  if (demo) await send(info.scans.map(demoRadar), Date.parse(info.time)); else await refresh();
+  askFar(Date.now() - farChecked > FAR_EVERY);
+  await refresh();
 }
 
-interface Radar { site: string; cuts: Pick<Cut, 'key' | 'pieces'>[] }
-const demoRadar = ({ name, start, cuts }: Scene['scans'][number]): Radar => {
-  const url = `https://unidata-nexrad-level2.s3.amazonaws.com/${name.slice(4, 8)}/${name.slice(8, 10)}/${name.slice(10, 12)}/${name.slice(0, 4)}/${name}`;
-  return { site: name.slice(0, 4), cuts: cuts.map(([from, to]) => ({ key: `${name}/${from}`, pieces: [{ url, from: 0, to: start }, { url, from, to }] })) };
-};
 /** Turns of the dish the worker has or is about to get. */
 const held = new Map<string, Promise<boolean>>();
-let stop = new AbortController(), sent: string[] = [];
-function hold({ key, pieces }: Radar['cuts'][number]): Promise<boolean> {
+let stop = new AbortController();
+function hold({ key, pieces }: Cut): Promise<boolean> {
   let got = held.get(key);
   if (!got) {
     got = run('cut', { pieces }, stop.signal).then((part) => {
@@ -330,8 +260,8 @@ function hold({ key, pieces }: Radar['cuts'][number]): Promise<boolean> {
   return got;
 }
 /** Fetch what is missing, then build the storms. */
-async function send(radars: Radar[], time: number) {
-  const mine = id, at = centre!, all = radars.flatMap((r) => r.cuts), key = `${all.map((c) => c.key)} ${at.lat} ${at.lon}`;
+async function send(radars: Cut[][], time: number) {
+  const mine = id, at = centre!, all = radars.flat(), key = `${all.map((c) => c.key)} ${at.lat} ${at.lon}`;
   if (key === wanted) return;
   wanted = key;
   let done = 0;
@@ -341,33 +271,32 @@ async function send(radars: Radar[], time: number) {
     return ok && c.key;
   }));
   if (mine !== id || key !== wanted) return;
-  const have = radars.map((r) => ({ site: r.site, keys: r.cuts.map((c) => c.key).filter((k) => got.includes(k)) })).filter((r) => r.keys.length);
+  const have = radars.map((cuts) => cuts.map((c) => c.key).filter((k) => got.includes(k))).filter((keys) => keys.length);
   if (got.includes(false)) wanted = ''; // try again for the rest next time
   if (!have.length) { status('Radar failed: no scans could be loaded'); return; }
   const keep = new Set(all.map((c) => c.key)), drop = [...held.keys()].filter((k) => !keep.has(k));
   for (const k of drop) held.delete(k);
-  sent = have.map((r) => r.site);
-  worker.postMessage({ id, radars: have.map((r) => r.keys), drop, ...at, time } satisfies Job);
+  worker.postMessage({ id, radars: have, drop, ...at, time } satisfies Job);
 }
 
 let checking = false;
 async function refresh() {
   if (document.hidden) return;
   if (national) { if (Date.now() - mapChecked > MAP_EVERY) void askNation(); return; }
-  if (!centre || demo || checking) return;
+  if (!centre || checking) return;
   const mine = id, at = centre;
   checking = true;
   try {
     if (Date.now() - farChecked > FAR_EVERY) askFar(true);
-    const radars: Radar[] = [], list = near(at.lat, at.lon);
+    const radars: Cut[][] = [], list = near(at.lat, at.lon);
     while (radars.length < 2 && list.length) { // the two nearest that are working
       const some = list.splice(0, 2 - radars.length);
-      const cuts = await Promise.all(some.map((s) => liveCuts(s.id, (piece) => run('plan', { piece }))));
-      cuts.forEach((c, i) => { if (c?.length) radars.push({ site: some[i].id, cuts: chooseCuts(c, (k) => held.has(k)) }); });
+      const cuts = await Promise.all(some.map((s) => liveCuts(s.id, (url) => run('plan', { url }))));
+      for (const c of cuts) if (c?.length) radars.push(choose(c, (k) => held.has(k)));
     }
     if (mine !== id || at !== centre) return;
     if (radars.length) void send(radars, Date.now());
-    else { storm.set('near', null); status(farTime ? '' : 'No working radar within 140 miles.'); redraw(); }
+    else { storm.set('near', null); status(''); if (wanted !== 'none') notice('No radar is close enough for fine detail here.'); wanted = 'none'; redraw(); }
   } catch (e) {
     if (mine === id) status(`Could not check for new scans: ${message(e)}`);
   } finally {
@@ -384,42 +313,34 @@ function moved() {
   if (farAsked && apart(farAsked, nav) > 100) askFar(false);
   clearTimeout(settle);
   settle = window.setTimeout(() => {
-    if (demo || !centre || apart(centre, nav) < 45) return;
+    if (!centre || apart(centre, nav) < 45) return;
     centre = { lat: nav.lat, lon: nav.lon };
     void refresh();
   }, 1500);
 }
 
-const where = $<HTMLSelectElement>('where');
-const group = document.createElement('optgroup'); group.label = 'Radar stations';
-for (const s of STATIONS) group.append(new Option(s.name, s.id));
-where.append(group);
-const showDemo = () => go({ lat: info.lat, lon: info.lon, title: info.title, heading: info.headingDeg }, true);
-function remember(value: string) {
-  where.value = value;
-  try { localStorage.setItem('where', value); } catch { /* private browsing */ }
+$('here').onclick = () => {
+  const mine = id; // dropped if you go somewhere else meanwhile
+  status('Finding your location…');
+  const failed = (why: string) => { if (mine === id) notice(why); };
+  if (!isSecureContext || !navigator.geolocation) { failed('Your location needs a secure (https) page. Pick a place on the map instead.'); return; }
+  navigator.geolocation.getCurrentPosition(({ coords: { latitude: lat, longitude: lon } }) => {
+    if (mine !== id) return;
+    if (near(lat, lon).length) void go({ lat, lon }, 'Your location');
+    else failed('There is no US weather radar near you. Pick a place on the map instead.');
+  }, () => failed('Your location is not available. Pick a place on the map instead.'), { timeout: 15e3, maximumAge: 300e3 });
+};
+
+$('ramp').style.background = rampCss();
+const slider = (id: string, set: (v: number) => string) => {
+  const el = $<HTMLInputElement>(id), show = () => { $(`${id}-out`).textContent = set(+el.value); redraw(); };
+  el.addEventListener('input', show); show();
+};
+slider('min', (v) => { minDbz = v; map.setMin(v); return `${v} dBZ`; });
+slider('opacity', (v) => { strength = v / 100; return `${v}%`; });
+for (const sheet of document.querySelectorAll('dialog')) {
+  $(`${sheet.id}-open`).onclick = () => sheet.showModal();
+  sheet.onclick = (e) => { if (e.target === sheet || (e.target as Element).closest('.close')) sheet.close(); }; // the backdrop counts as the sheet itself
 }
-function choose(value: string) {
-  remember(value);
-  const s = STATIONS.find((x) => x.id === value);
-  if (value === 'nation') setNation(true);
-  else if (value === 'demo') void showDemo();
-  else if (s) void go({ lat: s.lat, lon: s.lon, title: s.name, heading: 0 });
-  else {
-    const mine = ++id;
-    status('Finding your location…');
-    const failed = (why: string) => { if (mine === id) { choose('nation'); $('note').textContent = why; } };
-    if (!isSecureContext || !navigator.geolocation) { failed('Your location needs a secure (https) page. Pick a place on the map instead.'); return; }
-    navigator.geolocation.getCurrentPosition(({ coords }) => {
-      if (mine !== id) return;
-      const { latitude: lat, longitude: lon } = coords, covered = near(lat, lon).length > 0;
-      if (!covered) { failed('There is no US weather radar near you. Pick a place on the map instead.'); return; }
-      void go({ lat, lon, title: 'Your location', heading: 0 });
-    }, () => failed('Your location is not available. Pick a place on the map instead.'), { timeout: 15e3, maximumAge: 300e3 });
-  }
-}
-where.onchange = () => { $('note').textContent = ''; choose(where.value); };
-let saved = 'nation';
-try { saved = localStorage.getItem('where') ?? saved; } catch { /* private browsing */ }
-setMode(false);
-choose(saved === 'demo' || saved === 'here' || STATIONS.some((s) => s.id === saved) ? saved : 'nation');
+
+setNation(true);

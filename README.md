@@ -10,9 +10,6 @@ only a minute or two old. Farther out, to about 250 miles, storms come from NOAA
 thinned to 2 km cells. Both reload as you fly. Your location stays on your device, though the stations it
 fetches do reveal roughly where you are to NOAA's public archives.
 
-The demo is a storm near Columbus, Ohio, on 17 August 2024, which can also be laid over a photo
-taken at the same moment.
-
 ## Run it
 
     npm install
@@ -22,6 +19,6 @@ taken at the same moment.
 
 ## Credits
 
-Radar: NOAA NEXRAD and MRMS. Photo: [EF5, Wikimedia Commons, CC0](https://commons.wikimedia.org/wiki/File:Cumulonimbus_cloud_in_Columbus,_OH.jpg).
+Radar: NOAA NEXRAD and MRMS.
 State outlines: [us-atlas](https://github.com/topojson/us-atlas).
 Decoder: [nexrad-level-2-data](https://github.com/netbymatt/nexrad-level-2-data).

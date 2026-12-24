@@ -2,42 +2,63 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#10151b">
 <title>radar</title>
 <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
-<main id="stage"><canvas id="view"></canvas><canvas id="marks"></canvas><canvas id="map" hidden></canvas>
-  <button id="nation"></button>
-  <button id="compass" class="fly-only" aria-label="Face north and reset the tilt"><svg id="needle" viewBox="-12 -12 24 24" width="28" height="28" aria-hidden="true"><path d="M0-10 4 0h-8z" fill="#ff5a4d"/><path d="M0 10 4 0h-8z" fill="#e6ebf0"/></svg></button>
-  <div id="height" class="fly-only"><output id="altitude-out" for="altitude"></output><input id="altitude" type="range" min="0" max="1" step="0.001" aria-label="Altitude"></div>
-  <p id="status" role="status"></p></main>
-<aside>
-  <h1 id="title"></h1>
-  <label>Location <select id="where"><option value="nation">National map</option><option value="here">My location</option><option value="demo">Demo: Columbus, 2024</option><option value="spot" hidden>Chosen on the map</option></select></label>
-  <p id="note" role="status"></p>
-  <div class="modes demo-only" role="group" aria-label="View">
-    <button id="photo-mode" aria-pressed="false">Photo</button><button id="look-mode" aria-pressed="true">Fly</button>
+<main id="stage"><canvas id="view"></canvas><canvas id="marks"></canvas><canvas id="map" hidden></canvas></main>
+
+<div id="info" class="panel" role="status"><b id="title"></b><span id="facts"></span><span id="probe"></span></div>
+<button id="compass" class="panel fly-only" aria-label="Face north and reset the tilt"><svg id="needle" viewBox="-12 -12 24 24" width="28" height="28" aria-hidden="true"><path d="M0-10 4 0h-8z" fill="#ff5a4d"/><path d="M0 10 4 0h-8z" fill="#e6ebf0"/></svg></button>
+<div id="height" class="fly-only"><output id="altitude-out" class="panel" for="altitude"></output><input id="altitude" type="range" min="0" max="1" step="0.001" aria-label="Altitude"></div>
+
+<div id="bottom">
+  <p id="status" class="panel" role="status"></p>
+  <div id="controls" class="panel">
+    <md-icon-button id="nation" class="toggle"><md-icon data-icon="map"></md-icon></md-icon-button>
+    <md-icon-button id="here" aria-label="My location" title="My location"><md-icon data-icon="my_location"></md-icon></md-icon-button>
+    <md-icon-button id="settings-open" aria-label="Colours and settings" title="Colours and settings"><md-icon data-icon="settings"></md-icon></md-icon-button>
+    <md-icon-button id="help-open" aria-label="Help" title="Help"><md-icon data-icon="help"></md-icon></md-icon-button>
   </div>
-  <fieldset><legend>Rain strength</legend>
-    <div id="ramp"></div><div class="ends"><span>Light</span><span>Heavy</span><span>Hail likely</span></div>
-    <label>Show from <output id="min-out"></output><input id="min" type="range" min="10" max="60" step="1" value="20"></label>
-    <label class="place-only">Radar opacity <output id="opacity-out"></output><input id="opacity" type="range" min="0" max="1" step="0.01" value="0.85"></label>
-  </fieldset>
-  <fieldset class="photo-only"><legend>Match</legend>
-    <label>Heading <output id="heading-out"></output><input id="heading" type="range" min="-40" max="40" step="0.1"></label>
-    <label>Tilt <output id="pitch-out"></output><input id="pitch" type="range" min="-10" max="60" step="0.1"></label>
-    <button id="reset">Reset</button>
-  </fieldset>
-  <p id="probe" class="place-only">Point at a storm for its distance and height.</p>
-  <details class="fly-only"><summary>Controls</summary>
-    <p><b>Touch:</b> drag to move, pinch to change altitude, twist to turn, slide two fingers up or down to tilt.</p>
-    <p><b>Mouse:</b> drag to move, scroll to change altitude, Shift-drag to turn and tilt.</p>
-    <p><b>Keys:</b> arrows move, Q and E turn, R and F tilt, Page Up and Page Down change altitude.</p>
-    <p>On the ground, dragging looks around.</p></details>
-  <p id="facts"></p>
-  <p id="credit" class="demo-only"></p>
-</aside>
+</div>
+
+<dialog id="settings" class="sheet" aria-labelledby="settings-title">
+  <h2 id="settings-title">Rain strength</h2>
+  <div><div id="ramp"></div><div class="ends"><span>Light</span><span>Heavy</span><span>Hail likely</span></div></div>
+  <div class="field"><label for="min">Hide rain weaker than <b id="min-out"></b></label><md-slider id="min" min="10" max="60" step="1" value="20" aria-label="Hide rain weaker than, in dBZ"></md-slider></div>
+  <div class="field"><label for="opacity">Storm opacity <b id="opacity-out"></b></label><md-slider id="opacity" min="10" max="100" step="1" value="85" aria-label="Storm opacity, percent"></md-slider></div>
+  <md-filled-tonal-button class="close">Close</md-filled-tonal-button>
+</dialog>
+
+<dialog id="help" class="sheet" aria-labelledby="help-title">
+  <h2 id="help-title">Help</h2>
+  <h3>National map</h3>
+  <p>Tap a place to see its storms in 3D. Drag to move, pinch or scroll to zoom. Darker areas are out of radar range.</p>
+  <h3>3D view</h3>
+  <dl class="touch">
+    <dt>Drag</dt><dd>Move, or look around when on the ground</dd>
+    <dt>Pinch</dt><dd>Change altitude</dd>
+    <dt>Twist</dt><dd>Turn</dd>
+    <dt>Two fingers up or down</dt><dd>Tilt</dd>
+    <dt>Tap a storm</dt><dd>See its distance, height and strength</dd>
+    <dt>Compass</dt><dd>Face north and reset the tilt</dd>
+  </dl>
+  <dl class="mouse">
+    <dt>Drag</dt><dd>Move, or look around when on the ground</dd>
+    <dt>Scroll</dt><dd>Change altitude</dd>
+    <dt>Shift-drag</dt><dd>Turn and tilt</dd>
+    <dt>Click a storm</dt><dd>See its distance, height and strength</dd>
+    <dt>Arrow keys</dt><dd>Move</dd>
+    <dt>Q, E</dt><dd>Turn</dd>
+    <dt>R, F</dt><dd>Tilt</dd>
+    <dt>Page Up, Page Down</dt><dd>Change altitude</dd>
+  </dl>
+  <p>Large grid squares are 10 miles. The white dot is where you started. Storms fade toward the ground where the radar beam passes above them.</p>
+  <small>Radar data: NOAA</small>
+  <md-filled-tonal-button class="close">Close</md-filled-tonal-button>
+</dialog>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

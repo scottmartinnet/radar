@@ -1,9 +1,7 @@
 import type { Turn } from './decode';
 
-/** Part of a scan file: all of it, or the bytes from `from` up to but not including `to`. */
-export interface Piece { url: string; from?: number; to?: number }
-/** One useful turn of a radar dish. `pieces` starts with the scan's first piece, which the decoder needs. */
-export interface Cut { key: string; angle: number; /** When it finished, ms. */ time: number; pieces: Piece[] }
+/** One useful turn of a radar dish. `pieces` are addresses, starting with the scan's first piece, which the decoder needs. */
+export interface Cut { key: string; angle: number; /** When it finished, ms. */ time: number; pieces: string[] }
 
 const BUCKET = 'https://unidata-nexrad-level2-chunks.s3.amazonaws.com/';
 const QUIET = 20 * 60e3, VOLUMES = 999;
@@ -63,7 +61,7 @@ async function newest(site: string): Promise<number | null> {
 }
 
 /** Everything useful from a station's newest scan, even if unfinished, and the one before. Null if it has gone quiet. */
-export async function liveCuts(site: string, readPlan: (first: Piece) => Promise<Turn[]>): Promise<Cut[] | null> {
+export async function liveCuts(site: string, readPlan: (firstUrl: string) => Promise<Turn[]>): Promise<Cut[] | null> {
   let volume = current.get(site) ?? await newest(site);
   if (volume === null) return null;
   let [now, after, before] = await Promise.all([pieces(site, volume), pieces(site, next(volume)), pieces(site, previous(volume))]);
@@ -73,7 +71,7 @@ export async function liveCuts(site: string, readPlan: (first: Piece) => Promise
   const cuts = await Promise.all([before, now].map(async (all) => {
     const start = all.find((p) => p.n === 1);
     if (!start || now[0].time - start.time > QUIET) return [];
-    const id = `${site}/${start.stamp}`, first = { url: BUCKET + start.key };
+    const id = `${site}/${start.stamp}`, first = BUCKET + start.key;
     if (!plans.has(id)) {
       for (const old of plans.keys()) if (old.startsWith(site) && old < `${site}/${before[0]?.stamp}`) plans.delete(old);
       const plan = readPlan(first);
@@ -83,7 +81,7 @@ export async function liveCuts(site: string, readPlan: (first: Piece) => Promise
     const byNumber = new Map(all.map((p) => [p.n, p]));
     return useful(await plans.get(id)!).flatMap((t) => {
       const own = Array.from({ length: t.last - t.first + 1 }, (_, i) => byNumber.get(t.first + i));
-      return own.every((p) => !!p) ? [{ key: `${id}/${t.turn}`, angle: t.angle, time: own.at(-1)!.time, pieces: [first, ...own.map((p) => ({ url: BUCKET + p.key }))] }] : [];
+      return own.every((p) => !!p) ? [{ key: `${id}/${t.turn}`, angle: t.angle, time: own.at(-1)!.time, pieces: [first, ...own.map((p) => BUCKET + p.key)] }] : [];
     });
   }));
   return cuts.flat();
