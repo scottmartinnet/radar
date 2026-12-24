@@ -1,4 +1,4 @@
-import { RAD } from './geo';
+import { RAD, fromLocal } from './geo';
 
 export const MAX_KM = 30.48; // 100,000 ft
 export const EYE_KM = 0.002;
@@ -12,15 +12,13 @@ export const heightAt = (v: number) => (v <= SNAP ? EYE_KM : EYE_KM + (MAX_KM - 
 export const sliderAt = (km: number) => Math.log(1 + ((km - EYE_KM) / (MAX_KM - EYE_KM)) * (Math.exp(CURVE) - 1)) / CURVE;
 
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
-/** How far the view may stray from the middle of the radar grid, km. */
-const REACH = 110;
 
-/** Where you are and which way you face. Distances are km from the scene's origin. */
+/** Where you are and which way you face. */
 export class Nav {
-  east = 0; north = 0; level = sliderAt(START_KM); heading: number;
+  level = sliderAt(START_KM);
   /** Tilt you added on top of the automatic one. */
   tilt = 0;
-  constructor(heading: number) { this.heading = heading; }
+  constructor(public lat: number, public lon: number, public heading: number) {}
 
   get height() { return heightAt(this.level); }
   get grounded() { return this.level <= SNAP; }
@@ -34,11 +32,12 @@ export class Nav {
   /** Move across the ground relative to the way you face. */
   move(right: number, forward: number) {
     const s = Math.sin(this.heading * RAD), c = Math.cos(this.heading * RAD);
-    this.east = clamp(this.east + right * c + forward * s, -REACH, REACH);
-    this.north = clamp(this.north - right * s + forward * c, -REACH, REACH);
+    const [lat, lon] = fromLocal(this.lat, this.lon, right * c + forward * s, forward * c - right * s);
+    this.turn((lon - this.lon) * Math.sin(lat * RAD)); // north itself turns as you cross meridians
+    this.lat = clamp(lat, 10, 72); this.lon = lon;
   }
-  /** Back to the starting view, over the origin. */
-  reset(heading: number) { this.east = this.north = this.tilt = 0; this.level = sliderAt(START_KM); this.heading = heading; }
+  /** The starting view, over a new place. */
+  reset(lat: number, lon: number, heading: number) { this.lat = lat; this.lon = lon; this.tilt = 0; this.level = sliderAt(START_KM); this.heading = heading; }
   faceNorth() { this.heading = 0; this.tilt = 0; }
 
   /**

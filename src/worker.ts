@@ -4,9 +4,9 @@ import { pack, type Packed } from './volume';
 import { scanUrl } from './stations';
 
 /** `time` is the moment to show; storms are moved along their track to it. */
-export interface Job { id: number; scans: string[]; lat: number; lon: number; groundKm: number; time: number }
+export interface Job { id: number; scans: string[]; lat: number; lon: number; time: number }
 export type Reply = { ready: true } | { id: number } & (
-  { step: string } | { volume: Packed; motion: Motion; scanned: number; rain: boolean; ms: number } | { error: string });
+  { step: string } | { lat: number; lon: number; scans: string[]; volume: Packed; motion: Motion; scanned: number; rain: boolean; ms: number } | { error: string });
 
 const say = (r: Reply, move: Transferable[] = []) => (self as unknown as Worker).postMessage(r, move);
 const decoded = new Map<string, Volume>();
@@ -24,7 +24,7 @@ async function load(id: number, name: string): Promise<Volume> {
 let queue = Promise.resolve();
 self.onmessage = ({ data: job }: MessageEvent<Job>) => { queue = queue.then(() => run(job)); };
 
-async function run({ id, scans, lat, lon, groundKm, time }: Job) {
+async function run({ id, scans, lat, lon, time }: Job) {
   try {
     say({ id, step: 'Loading radar scans' });
     const vols = await Promise.all(scans.map((s) => load(id, s)));
@@ -37,8 +37,8 @@ async function run({ id, scans, lat, lon, groundKm, time }: Job) {
     const grid = buildGrid(vols, lat, lon, time, motion);
     let cells = 0;
     for (const d of grid.data) if (d >= 20) cells++;
-    const volume = pack(grid, groundKm), scanned = Math.max(...vols[0].sweeps.map((s) => s.time));
-    say({ id, volume, motion, scanned, rain: cells > 200, ms: performance.now() - start }, [volume.data.buffer]);
+    const volume = pack(grid), scanned = Math.max(...vols[0].sweeps.map((s) => s.time));
+    say({ id, lat, lon, scans, volume, motion, scanned, rain: cells > 200, ms: performance.now() - start }, [volume.data.buffer]);
   } catch (e) {
     say({ id, error: e instanceof Error ? e.message : String(e) });
   }

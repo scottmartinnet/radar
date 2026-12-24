@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { beamTo, fromLocal, toLocal, toView } from '../src/geo';
-import { march, pack } from '../src/volume';
+import { busyBlocks, frame, march, pack } from '../src/volume';
+import { HEIGHTS, cropMosaic, stampOf, timeOf, unfilter } from '../src/mosaic';
 import { near, scanUrl } from '../src/stations';
 import { Nav, heightAt, sliderAt } from '../src/nav';
 import { EMPTY_DBZ, sample, type Sweep, type Volume } from '../src/level2';
@@ -49,11 +50,12 @@ describe('grid', () => {
     }
   });
   it('finds the near edge and strongest rain along a line of sight', () => {
-    const v = pack(buildGrid([vol], 40, -83, 0, { east: 0.02, north: 0 }, 60, 1, 1, 8), 0);
-    const hit = march(v, { east: 0, north: 0, height: 0.002 }, [0.8, 0.02, 0.6], 20)!;
+    const v = pack(buildGrid([vol], 40, -83, 0, { east: 0.02, north: 0 }, 60, 1, 1, 8));
+    const here = { near: { lat: 40, lon: -83, grid: v }, far: null }, eye = { lat: 40, lon: -83, height: 0.002, ground: 0 };
+    const hit = march(here, eye, [0.8, 0.02, 0.6], 20)!;
     expect(hit.km).toBeGreaterThan(38); expect(hit.km).toBeLessThan(42);
     expect(hit.max).toBeGreaterThan(55);
-    expect(march(v, { east: 0, north: 0, height: 0.002 }, [-0.8, 0.02, -0.6], 20)).toBeNull();
+    expect(march(here, eye, [-0.8, 0.02, -0.6], 20)).toBeNull();
   });
   it('trusts the beam, not the ground far below it', () => {
     const g = buildGrid([vol], 40, -83, 0, { east: 0, north: 0 }, 100, 5, 0.5, 8);
@@ -67,23 +69,24 @@ describe('grid', () => {
 
 describe('flying', () => {
   it('starts at 60,000 ft looking down, and levels off at the ground', () => {
-    const n = new Nav(90);
+    const n = new Nav(40, -83, 90);
     expect(n.height * 3280.84).toBeCloseTo(60000, -1); expect(n.pitch).toBeLessThan(-25);
     n.setLevel(0); expect(n.grounded).toBe(true); expect(n.pitch).toBeGreaterThan(0);
     expect(heightAt(sliderAt(5))).toBeCloseTo(5, 6);
   });
   it('keeps the dragged ground under the finger', () => {
-    const n = new Nav(90); // facing east
-    const ahead = (y: number) => { const a = -n.pitch - (Math.atan(y) * 180) / Math.PI; return n.east + n.height / Math.tan((a * Math.PI) / 180); };
-    const spot = ahead(0);
+    const n = new Nav(40, -83, 90); // facing east
+    const ahead = (y: number) => { const a = -n.pitch - (Math.atan(y) * 180) / Math.PI; return toLocal(40, -83, n.lat, n.lon)[0] + n.height / Math.tan((a * Math.PI) / 180); };
+    const spot = ahead(0), at = () => toLocal(40, -83, n.lat, n.lon);
     n.drag([0, 0], [0, -0.2]);
-    expect(n.east).toBeGreaterThan(5); expect(n.north).toBeCloseTo(0, 6);
+    expect(at()[0]).toBeGreaterThan(5); expect(at()[1]).toBeCloseTo(0, 6);
     expect(ahead(-0.2)).toBeCloseTo(spot, 6);
   });
   it('does not fling you away when dragging near the horizon', () => {
-    const n = new Nav(0); n.setLevel(sliderAt(1)); n.lean(-n.pitch);
+    const n = new Nav(40, -83, 0); n.setLevel(sliderAt(1)); n.lean(-n.pitch);
     n.drag([0, 0.01], [0, -0.05]);
-    expect(n.north).toBeGreaterThan(0); expect(n.north).toBeLessThan(1);
+    const [, north] = toLocal(40, -83, n.lat, n.lon);
+    expect(north).toBeGreaterThan(0); expect(north).toBeLessThan(1);
   });
 });
 
@@ -95,4 +98,45 @@ describe('live scans', () => {
     const clear = fake([0.5, 1.5, 0.5], [0, 60, 300], () => [900, 900]);
     expect(findMotion(clear, 40, -83)).toEqual({ east: 0, north: 0 });
   });
+});
+
+describe('national mosaic', () => {
+  const W = 3500, lat = 38, lon = -95;
+  // A storm 100 km east of the viewer, only above 3 km; nothing seen at 1 km there.
+  const [sla, slo] = fromLocal(lat, lon, 100, 0);
+  const levels = HEIGHTS.map((h, q) => {
+    const l = new Uint8Array(W * 1750).fill(1), ci = Math.round((slo + 129.995) / 0.02), cj = Math.round((54.995 - sla) / 0.02);
+    for (let j = -8; j <= 8; j++) for (let i = -8; i <= 8; i++) l[(cj + j) * W + ci + i] = q === 0 ? 0 : +h <= 10 ? 1 + 60 * 3 : 1;
+    return l;
+  });
+  const g = cropMosaic({ time: 0, levels }, lat, lon, 0, { east: 0, north: 0 })!;
+  const at = (a: Float32Array, e: number, n: number, z: number) => a[(z * g.ny + (n - g.y0) / 2) * g.nx + (e - g.x0) / 2];
+  it('puts storms where they are, and marks unseen air as a guess', () => {
+    expect(at(g.data, 100, 0, 5)).toBeCloseTo(50, 0); expect(at(g.data, 0, 0, 5)).toBe(EMPTY_DBZ);
+    expect(at(g.seen, 100, 0, 5)).toBe(1); expect(at(g.seen, 100, 0, 0)).toBeLessThan(0.1);
+  });
+  it('moves storms along their track', () => {
+    const later = cropMosaic({ time: 0, levels }, lat, lon, 1000e3, { east: 0.04, north: 0 })!;
+    expect(at(later.data, 140, 0, 5)).toBeCloseTo(50, 0); expect(at(later.data, 100, 0, 5)).toBeLessThan(0);
+  });
+  it('lines up with a detailed layer centred elsewhere', () => {
+    const eye = { lat: 39, lon: -92, height: 0, ground: 0 }, centre = { lat, lon };
+    const f = frame(centre, eye), [e, n] = [30, 50], p = toLocal(lat, lon, ...fromLocal(eye.lat, eye.lon, e, n));
+    expect(f[0] + e * f[3] + n * f[2]).toBeCloseTo(p[0], 0); expect(f[1] - e * f[2] + n * f[3]).toBeCloseTo(p[1], 0);
+  });
+  it('gives up outside its coverage', () => expect(cropMosaic({ time: 0, levels }, 64, -150, 0, { east: 0, north: 0 })).toBeNull());
+  it('reads time stamps', () => expect(stampOf(timeOf('20240817-214842'))).toBe('20240817-214842'));
+  it('undoes PNG row prediction', () => {
+    const row = new Uint8Array([10, 20, 1, 1]), above = new Uint8Array([5, 5, 7, 7]);
+    unfilter(4, row, above); expect([...row]).toEqual([15, 25, 16, 26]);
+  });
+});
+
+it('never marks air next to rain as empty', () => {
+  const n = 40, data = new Uint8Array(n * n * 20 * 2);
+  data[((9 * n + 23) * n + 12) * 2] = 200;
+  const b = busyBlocks({ nx: n, ny: n, nz: 20, x0: 0, y0: 0, z0: 0, dx: 2, dz: 1, data });
+  const at = (i: number, j: number, k: number) => b.data[(((k / b.up) | 0) * b.ny + ((j / b.across) | 0)) * b.nx + ((i / b.across) | 0)];
+  for (const [i, j, k] of [[12, 23, 9], [12 + b.across, 23, 9], [12, 23 - b.across, 9], [12, 23, 9 + b.up]]) expect(at(i, j, k)).toBe(200);
+  expect(at(12 + 3 * b.across, 23, 9)).toBe(0);
 });
