@@ -7,18 +7,6 @@ import atlas from 'us-atlas/states-10m.json';
 import { MAP_H, MAP_W, byteDbz, projection } from './nation';
 import { rampStrip } from './volume';
 
-/** Largest first: when labels would collide, the bigger city wins. */
-const CITIES: [string, number, number][] = [
-  ['New York', 40.71, -74.01], ['Los Angeles', 34.05, -118.24], ['Chicago', 41.88, -87.63], ['Dallas', 32.78, -96.8], ['Houston', 29.76, -95.37],
-  ['Washington', 38.9, -77.04], ['Atlanta', 33.75, -84.39], ['Miami', 25.76, -80.19], ['Phoenix', 33.45, -112.07], ['Boston', 42.36, -71.06],
-  ['San Francisco', 37.77, -122.42], ['Detroit', 42.33, -83.05], ['Seattle', 47.61, -122.33], ['Minneapolis', 44.98, -93.27], ['Denver', 39.74, -104.99],
-  ['St. Louis', 38.63, -90.2], ['Orlando', 28.54, -81.38], ['Charlotte', 35.23, -80.84], ['San Antonio', 29.42, -98.49], ['Portland', 45.52, -122.68],
-  ['Pittsburgh', 40.44, -79.99], ['Las Vegas', 36.17, -115.14], ['Cincinnati', 39.1, -84.51], ['Kansas City', 39.1, -94.58], ['Columbus', 39.96, -83],
-  ['Nashville', 36.16, -86.78], ['Salt Lake City', 40.76, -111.89], ['Memphis', 35.15, -90.05], ['Oklahoma City', 35.47, -97.52], ['New Orleans', 29.95, -90.07],
-  ['Buffalo', 42.89, -78.88], ['Albuquerque', 35.08, -106.65], ['Omaha', 41.26, -95.93], ['El Paso', 31.76, -106.49], ['Boise', 43.62, -116.2],
-  ['Little Rock', 34.75, -92.29], ['Spokane', 47.66, -117.43], ['Des Moines', 41.59, -93.62], ['Jackson', 32.3, -90.18], ['Sioux Falls', 43.55, -96.73],
-  ['Portland', 43.66, -70.26], ['Amarillo', 35.22, -101.83], ['Fargo', 46.88, -96.79], ['Billings', 45.78, -108.5], ['Rapid City', 44.08, -103.23], ['Bismarck', 46.81, -100.78],
-];
 const LAND = [44, 54, 58];
 const OUTSIDE = new Set(['02', '15', '60', '66', '69', '72', '78']); // Alaska, Hawaii and the territories
 
@@ -117,19 +105,6 @@ export class NationMap {
     if (this.rain) g.drawImage(this.picture, 0, 0);
     g.strokeStyle = '#c5d0d880'; g.lineWidth = 1 / view.k; g.stroke(this.lines);
     g.restore();
-
-    g.font = '13px system-ui'; g.textBaseline = 'middle'; g.lineJoin = 'round';
-    const taken: [number, number, number, number][] = [];
-    for (const [name, lat, lon] of CITIES) {
-      const [x, y] = view.apply(projection([lon, lat])!), wide = g.measureText(name).width;
-      const left = x < w && x + 6 + wide > w ? x - 6 - wide : x + 6; // flips over at the right edge
-      const box: [number, number, number, number] = [Math.min(x, left) - 5, y - 9, Math.max(x, left + wide) + 5, y + 9];
-      if (box[2] < 0 || x > w || box[3] < 0 || y > h || taken.some((t) => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) continue;
-      taken.push(box);
-      g.strokeStyle = '#10151bcc'; g.lineWidth = 3; g.fillStyle = '#fff';
-      g.beginPath(); g.arc(x, y, 2, 0, 7); g.stroke(); g.fill();
-      g.strokeText(name, left, y); g.fillText(name, left, y);
-    }
     if (this.here) {
       const [x, y] = view.apply(projection([this.here.lon, this.here.lat])!);
       g.beginPath(); g.arc(x, y, 8, 0, 7); g.strokeStyle = '#10151b'; g.lineWidth = 5; g.stroke(); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke();
