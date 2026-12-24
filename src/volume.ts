@@ -20,7 +20,7 @@ export const CURVE = 1 / (2 * 7433);
 
 /** Rain strength colours, blended smoothly between stops. */
 const RAMP: [number, string][] = [
-  [10, '#3f8fd8'], [22, '#22a6c9'], [32, '#27b45c'], [41, '#e6dc35'], [50, '#f7901e'], [58, '#e0262e'], [68, '#b727b0'],
+  [10, '#a5efb0'], [22, '#62dc7c'], [33, '#1fa545'], [41, '#e6dc35'], [50, '#f7901e'], [58, '#e0262e'], [68, '#b727b0'],
 ];
 export function rampCss(): string {
   const a = RAMP[0][0], b = RAMP.at(-1)![0];
@@ -242,8 +242,8 @@ void main() {
         edge += open * skin * mix(HORIZON, light * colour(minDbz), tint); open *= 1.0 - skin;
       }
       // Stronger rain is denser, so cores glow through the lighter rain around them.
-      float dense = 0.035 + 0.5 * pow(clamp((dbz - 18.0) / 42.0, 0.0, 1.3), 2.5);
-      dense *= smoothstep(0.0, 6.0, dbz - minDbz) * 0.85 + 0.15; // thins out toward the edge
+      float dense = 0.08 + 0.5 * pow(clamp((dbz - 18.0) / 42.0, 0.0, 1.3), 2.5);
+      dense *= smoothstep(0.0, 5.0, dbz - minDbz) * 0.7 + 0.3; // thins out toward the edge
       float a = (1.0 - exp(-dense * seen * stride)) * (real ? crisp : 1.0);
       sum += clear * a * mix(HORIZON, colour(dbz), tint); clear *= 1.0 - a;
     }
