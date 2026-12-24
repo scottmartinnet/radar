@@ -4,25 +4,29 @@ const LONG_FOV = 65;
 /** The rear camera. Its picture fills the screen, cropped to fit. */
 export class PhoneCamera {
   private stream: MediaStream | null = null;
-  private wanted = false;
+  /** Counts starts and stops, so an answer that comes too late is dropped. */
+  private turn = 0;
   constructor(private video: HTMLVideoElement) {}
 
-  async start() {
-    this.wanted = true;
+  /** True once the picture is showing; false if stopped or restarted meanwhile. */
+  async start(): Promise<boolean> {
+    const mine = ++this.turn;
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
     });
-    if (!this.wanted) { for (const t of stream.getTracks()) t.stop(); return; } // switched off while we were asking
+    if (mine !== this.turn) { for (const t of stream.getTracks()) t.stop(); return false; }
     this.stream = stream;
     const track = stream.getVideoTracks()[0];
     // Hold the zoom at 1x where possible, so the phone does not switch lenses.
     const zoom = (track.getCapabilities?.() as { zoom?: { min: number; max: number } } | undefined)?.zoom;
     if (zoom) await track.applyConstraints({ advanced: [{ zoom: Math.max(zoom.min, Math.min(zoom.max, 1)) } as MediaTrackConstraintSet] }).catch(() => {});
+    if (mine !== this.turn) return false;
     this.video.srcObject = stream;
     await this.video.play();
+    return mine === this.turn;
   }
   stop() {
-    this.wanted = false;
+    this.turn++;
     for (const t of this.stream?.getTracks() ?? []) t.stop();
     this.stream = this.video.srcObject = null;
   }

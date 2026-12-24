@@ -23,8 +23,6 @@ export class Nav {
   constructor(public lat: number, public lon: number, public heading: number) {}
 
   get height() { return heightAt(this.level); }
-  /** Still at the place picked, not wandered off. */
-  get anchored() { return !!this.over; }
   get grounded() { return this.level <= SNAP; }
   /** Looks down from high up, levels off on the way down, and looks slightly up from the ground. */
   get pitch() { return clamp(15 - 53 * this.level ** 1.5 + this.tilt, -89, 89); }

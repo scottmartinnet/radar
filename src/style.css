@@ -46,7 +46,7 @@ body.national .fly-only { display: none !important; }
 #controls {
   pointer-events: auto; display: flex; gap: 4px; padding: 6px; border-radius: 999px;
   --md-icon-button-icon-color: #fff; --md-icon-button-hover-icon-color: #fff; --md-icon-button-focus-icon-color: #fff; --md-icon-button-pressed-icon-color: #fff;
-  --md-icon-button-state-layer-width: min(60px, (100vw - 48px) / 6); --md-icon-button-state-layer-height: 48px; --md-icon-button-state-layer-shape: 24px;
+  --md-icon-button-state-layer-width: 60px; --md-icon-button-state-layer-height: 48px; --md-icon-button-state-layer-shape: 24px;
 }
 .toggle { border-radius: 24px; transition: background-color 0.2s; }
 .toggle.on {

@@ -31,8 +31,12 @@ const nav = new Nav(39.8, -98.6, 0);
 /** Vertical field of view when flying; wider on tall phone screens so storms still fit across. */
 const flyFov = () => (stage.clientHeight > stage.clientWidth ? 72 : 55);
 const eye = (): Eye => ({ lat: nav.lat, lon: nav.lon, height: nav.height, ground: groundAt(nav.lat, nav.lon) });
-/** Looking around by moving the phone, and showing the camera behind the storms. Both only on the ground. */
-let looking = false, filming = false;
+/**
+ * On the ground, a phone's movement turns the view, and at your own location the camera shows behind the storms.
+ * `motion` and `lens` say whether the phone allows each; null until asked.
+ */
+const handheld = matchMedia('(pointer: coarse)').matches;
+let looking = false, filming = false, motion: boolean | null = null, lens: boolean | null = null, home: Spot | null = null;
 const orientation = new Orientation(() => redraw()), sky = $<HTMLVideoElement>('sky'), phone = new PhoneCamera(sky);
 let origin: Spot = { lat: nav.lat, lon: nav.lon };
 /** Weakest rain drawn, and how solid storms look (0-1). */
@@ -105,14 +109,15 @@ function drawMarks(w: number, h: number, ratio: number) {
 }
 
 const moving = attachGestures(canvas, nav, {
-  active: () => !national && !looking, changed: () => { $('probe').textContent = ''; redraw(); moved(); }, degPerPx: () => camera.fov / canvas.clientHeight,
+  active: () => !national, changed: () => { $('probe').textContent = ''; adapt(); redraw(); moved(); }, degPerPx: () => camera.fov / canvas.clientHeight,
   aim: (p) => {
     const k = Math.tan((camera.fov / 2) * RAD) / (canvas.clientHeight / 2);
     return [(p.x - canvas.clientWidth / 2) * k, (canvas.clientHeight / 2 - p.y) * k];
   },
 });
 const altitude = $<HTMLInputElement>('altitude');
-altitude.oninput = () => { nav.setLevel(+altitude.value); if (!nav.grounded) stopLooking(); redraw(); };
+altitude.oninput = () => { nav.setLevel(+altitude.value); adapt(); redraw(); };
+altitude.addEventListener('touchend', () => { if (nav.grounded) void askMotion(); });
 $('compass').onclick = () => { if (looking) return; nav.faceNorth(); redraw(); };
 
 /** Tap a storm to measure it. */
@@ -210,7 +215,7 @@ const map = new NationMap($<HTMLCanvasElement>('map'), (at, covered) => {
   void go(at, station ? `Near ${station.name}` : 'Chosen place');
 });
 const FAR_EVERY = 5 * 60e3, MAP_EVERY = 2 * 60e3;
-let title = '', atHome = false;
+let title = '';
 async function askNation() {
   mapChecked = Date.now();
   if (!mapTime) status('Loading the national map…');
@@ -226,7 +231,6 @@ async function askNation() {
 }
 /** Switch between the national map and the 3D view, optionally closing in on a place. */
 function setNation(next: boolean, to?: Spot) {
-  if (next) stopLooking();
   if (next) map.here = centre && { lat: nav.lat, lon: nav.lon };
   national = next;
   document.body.classList.toggle('national', next);
@@ -235,7 +239,7 @@ function setNation(next: boolean, to?: Spot) {
   $('probe').textContent = '';
   status('');
   if (next) { map.show(); if (Date.now() - mapChecked > MAP_EVERY) void askNation(); } else map.hide(to);
-  describe();
+  adapt(); describe();
 }
 $('nation').onclick = () => {
   if (!national) setNation(true);
@@ -243,15 +247,15 @@ $('nation').onclick = () => {
 };
 
 /** Show a place in 3D, and keep its scans up to date. */
-async function go(at: Spot, name: string, home = false) {
+async function go(at: Spot, name: string, land = false) {
   ++id;
   stop.abort(); stop = new AbortController(); // skip downloads for the last place
   shown = null; wanted = ''; farTime = 0;
   origin = centre = { ...at };
   storm.set('near', null); storm.set('far', null);
   nav.visit(at.lat, at.lon);
-  if (looking) nav.setLevel(0);
-  title = name; atHome = home;
+  if (land) nav.setLevel(0);
+  title = name;
   setNation(false, at);
   describe(); redraw(); status('Finding radar scans…');
   askFar(Date.now() - farChecked > FAR_EVERY);
@@ -333,51 +337,51 @@ function moved() {
 }
 
 /** Find where you are and go there. */
-async function goHome(): Promise<boolean> {
+async function goHome() {
   const mine = id; // dropped if you go somewhere else meanwhile
   status('Finding your location…');
   try {
     if (!isSecureContext || !navigator.geolocation) throw new Error('Your location needs a secure (https) page. Pick a place on the map instead.');
     const { latitude: lat, longitude: lon } = await new Promise<GeolocationCoordinates>((found, failed) =>
       navigator.geolocation.getCurrentPosition((p) => found(p.coords), () => failed(new Error('Your location is not available. Pick a place on the map instead.')), { timeout: 15e3, maximumAge: 300e3 }));
-    if (mine !== id) return false;
+    if (mine !== id) return;
     if (!near(lat, lon).length) throw new Error('There is no US weather radar near you. Pick a place on the map instead.');
-    void go({ lat, lon }, 'Your location', true);
-    return true;
+    home = { lat, lon };
+    void go(home, 'Your location', handheld);
   } catch (e) {
     if (mine === id) notice(message(e));
-    return false;
   }
 }
-$('here').onclick = () => { stopLooking(); void goHome(); };
+$('here').onclick = () => { void askMotion(); void goHome(); };
 
-function showToggles() {
-  $('look').classList.toggle('on', looking); $('camera').classList.toggle('on', filming);
-  sky.hidden = !filming;
-  redraw();
+/** iOS asks only straight from a tap, so this must be called from one. */
+async function askMotion() {
+  if (!handheld || motion || !isSecureContext) return;
+  motion = await orientation.allowed();
+  if (!motion) notice('Motion access is off, so drag to look around.');
+  adapt();
 }
-function stopLooking() {
-  if (!looking) return;
-  looking = filming = false;
-  orientation.stop(); phone.stop(); showToggles();
+/** Turn the phone's motion and camera on or off to suit where you are. */
+function adapt() {
+  const look = !!motion && !national && !!centre && nav.grounded, film = look && lens !== false && !!home && apart(nav, home) < 1;
+  if (look !== looking) {
+    looking = look;
+    if (look) {
+      orientation.setPlace(nav.lat, nav.lon); orientation.start();
+      setTimeout(() => { if (looking && !orientation.screen()) { motion = false; adapt(); } }, 3000); // no compass: drag instead
+    } else orientation.stop();
+  }
+  if (film === (filming || starting)) return;
+  if (film) {
+    starting = true; sky.hidden = false;
+    phone.start().then((showing) => { if (showing) { lens = filming = true; starting = false; redraw(); } },
+      () => { if (starting) { lens = false; stopFilming(); } });
+  } else stopFilming();
 }
-/** Stand on the ground and let the phone's movement turn the view. With the camera, that must be where you really are. */
-async function startLooking(film: boolean) {
-  const asked = orientation.allowed(); // first, while the tap still counts
-  if (!isSecureContext) { notice('This needs a secure (https) page.'); return; }
-  if (!await asked) { notice('Allow motion access to look around by moving the phone.'); return; }
-  looking = true; filming = film;
-  orientation.start(); showToggles();
-  setTimeout(() => { if (looking && !orientation.screen()) { stopLooking(); notice('This device has no compass to look around with.'); } }, 3000);
-  if (film) phone.start().then(redraw, () => { if (filming) { filming = false; phone.stop(); showToggles(); notice('The camera is not available.'); } });
-  if (film ? !(atHome && nav.anchored) : !centre) { if (!await goHome()) { stopLooking(); return; } }
-  else { if (national) setNation(false); nav.setLevel(0); }
-  if (!looking) return;
-  orientation.setPlace(nav.lat, nav.lon); redraw();
-}
-$('look').onclick = () => { if (looking && !filming) stopLooking(); else if (filming) { filming = false; phone.stop(); showToggles(); } else void startLooking(false); };
-$('camera').onclick = () => { if (filming) { filming = false; phone.stop(); showToggles(); } else void startLooking(true); };
-document.addEventListener('visibilitychange', () => { if (!document.hidden && filming) phone.resume().catch(stopLooking); });
+/** The camera has been asked for but is not showing yet. */
+let starting = false;
+function stopFilming() { starting = filming = false; phone.stop(); sky.hidden = true; redraw(); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && filming) phone.resume().catch(stopFilming); });
 
 $('ramp').style.background = rampCss();
 const slider = (id: string, set: (v: number) => string) => {
