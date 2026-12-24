@@ -7,8 +7,10 @@ declare module 'nexrad-level-2-data' {
     /** Correlation coefficient: near 1 for rain, much lower for birds, insects and ground clutter. */
     rho?: Moment;
   }
+  interface Cut { elevation_angle: number; waveform_type: number; super_res_control: { super_res: { halfDegreeAzimuth: boolean } } }
   export default class Level2Radar {
     constructor(file: Uint8Array, options?: { logger?: unknown });
+    vcp?: { record: { elevations: (Cut | null)[] } };
     listElevations(): number[];
     setElevation(n: number): void;
     getHeader(): Radial[];

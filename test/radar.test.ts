@@ -3,9 +3,10 @@ import { beamTo, fromLocal, toLocal, toView } from '../src/geo';
 import { busyBlocks, frame, march, pack } from '../src/volume';
 import { HEIGHTS, cropMosaic, stampOf, timeOf, unfilter } from '../src/mosaic';
 import { MAP_H, MAP_W, byteDbz, flatten, projection } from '../src/nation';
-import { near, scanUrl } from '../src/stations';
+import { near } from '../src/stations';
+import { choose, useful, type Cut } from '../src/live';
 import { Nav, heightAt, sliderAt } from '../src/nav';
-import { EMPTY_DBZ } from '../src/rain';
+import { EMPTY_DBZ } from '../src/level2';
 import { sample, type Sweep, type Volume } from '../src/level2';
 import { buildGrid, findMotion } from '../src/grid';
 
@@ -94,8 +95,6 @@ describe('flying', () => {
 
 describe('live scans', () => {
   it('finds the nearest stations first', () => expect(near(40.05, -82.85).slice(0, 2).map((s) => s.id)).toEqual(['KILN', 'KCLE']));
-  it('builds a scan address from its name', () =>
-    expect(scanUrl('KILN20240817_214815_V06')).toBe('https://unidata-nexrad-level2.s3.amazonaws.com/2024/08/17/KILN/KILN20240817_214815_V06'));
   it('reports no motion under clear skies', () => {
     const clear = fake([0.5, 1.5, 0.5], [0, 60, 300], () => [900, 900]);
     expect(findMotion(clear, 40, -83)).toEqual({ east: 0, north: 0 });
@@ -150,14 +149,27 @@ describe('national map', () => {
       expect(x).toBeGreaterThan(0); expect(x).toBeLessThan(MAP_W); expect(y).toBeGreaterThan(0); expect(y).toBeLessThan(MAP_H);
     }
   });
-  it('puts the strongest rain at any height where it belongs', () => {
-    const levels = HEIGHTS.map(() => new Uint8Array(3500 * 1750).fill(1));
+  it('puts rain where it belongs', () => {
+    const layer = new Uint8Array(3500 * 1750).fill(1);
     const i = Math.round((-83 + 129.995) / 0.02), j = Math.round((54.995 - 40) / 0.02);
-    for (let b = -3; b <= 3; b++) for (let a = -3; a <= 3; a++) levels[4][(j + b) * 3500 + i + a] = 181; // 50 dBZ aloft
-    for (const l of levels) l.fill(0, 600 * 3500, 610 * 3500); // a band no radar sees, near 42.9N
-    const map = flatten({ time: 0, levels }), at = (lat: number, lon: number) => { const [x, y] = projection([lon, lat])!; return map[Math.floor(y) * MAP_W + Math.floor(x)]; };
+    for (let b = -3; b <= 3; b++) for (let a = -3; a <= 3; a++) layer[(j + b) * 3500 + i + a] = 181; // 50 dBZ
+    layer.fill(0, 600 * 3500, 610 * 3500); // a band no radar sees, near 42.9N
+    const map = flatten(layer), at = (lat: number, lon: number) => { const [x, y] = projection([lon, lat])!; return map[Math.floor(y) * MAP_W + Math.floor(x)]; };
     expect(byteDbz(at(40, -83))).toBeCloseTo(50, 5);
     expect(byteDbz(at(40.3, -83))).toBeCloseTo(-10, 5);
     expect(at(54.995 - 605 * 0.02, -100)).toBe(0);
+  });
+});
+
+describe('live scans', () => {
+  it('skips the wind pass that repeats a low tilt', () => {
+    const plan = [[0.48, 1, 6], [0.48, 2, 6], [0.88, 1, 6], [0.88, 2, 6], [1.8, 4, 3], [8, 3, 3]].map(([angle, pulses, pieces]) => ({ angle, pulses, pieces }));
+    expect(useful(plan).map((t) => [t.turn, t.first, t.last])).toEqual([[1, 2, 7], [3, 14, 19], [5, 26, 28], [6, 29, 31]]);
+  });
+  it('takes the newest of each tilt, plus an earlier low one, and keeps recent ones it has', () => {
+    const cut = (key: string, angle: number, secs: number): Cut => ({ key, angle, time: secs * 1000, pieces: [] });
+    const cuts = [cut('a', 0.48, 0), cut('b', 0.48, 120), cut('c', 0.48, 240), cut('d', 1.8, 60), cut('e', 1.8, 420)];
+    expect(choose(cuts, () => false).map((c) => c.key)).toEqual(['c', 'a', 'e']);
+    expect(choose(cuts, (k) => 'ab'.includes(k)).map((c) => c.key)).toEqual(['b', 'a', 'e']);
   });
 });

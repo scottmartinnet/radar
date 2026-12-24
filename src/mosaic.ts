@@ -1,4 +1,4 @@
-import { EMPTY_DBZ } from './rain';
+import { EMPTY_DBZ } from './level2';
 import { fromLocal } from './geo';
 import type { Grid, Motion } from './grid';
 
@@ -17,40 +17,39 @@ export const cellAt = (lat: number, lon: number): [number, number] => [(lon - WE
 
 export interface Mosaic { time: number; levels: Uint8Array[] }
 
-const folder = (h: string, day: string) => `CONUS/MergedReflectivityQC_${h}/${day}/MRMS_MergedReflectivityQC_${h}_`;
-const url = (h: string, stamp: string) => `${BUCKET}${folder(h, stamp.slice(0, 8))}${stamp}.grib2.gz`;
+export const COMPOSITE = 'MergedReflectivityQCComposite_00.50';
+export const product = (h: string) => `MergedReflectivityQC_${h}`;
+export const layerUrl = (path: string, stamp: string) => `${BUCKET}CONUS/${path}/${stamp.slice(0, 8)}/MRMS_${path}_${stamp}.grib2.gz`;
 export const stampOf = (t: number) => { const s = new Date(t).toISOString().replace(/\D/g, ''); return `${s.slice(0, 8)}-${s.slice(8, 14)}`; };
 export const timeOf = (s: string) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(9, 11), +s.slice(11, 13), +s.slice(13, 15));
 
+/** Moments published in the last 20 minutes for one product. */
+async function stamps(path: string, now: number): Promise<string[]> {
+  const from = stampOf(now - 20 * 60e3), days = [...new Set([from, stampOf(now)].map((s) => s.slice(0, 8)))];
+  const lists = await Promise.all(days.map(async (day) => {
+    const prefix = `CONUS/${path}/${day}/MRMS_${path}_`;
+    const r = await fetch(`${BUCKET}?${new URLSearchParams({ 'list-type': '2', prefix, 'start-after': prefix + from })}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`National mosaic: HTTP ${r.status}`);
+    return [...(await r.text()).matchAll(/_(\d{8}-\d{6})\.grib2\.gz<\/Key>/g)].map((m) => m[1]);
+  }));
+  return lists.flat().sort();
+}
 /** Newest moment for which every height has been published. */
 export async function latestStamp(now = Date.now()): Promise<string | null> {
-  const from = stampOf(now - 20 * 60e3), days = [...new Set([stampOf(now), from].map((s) => s.slice(0, 8)))];
-  for (const day of days) {
-    const lists = await Promise.all(HEIGHTS.map(async (h) => {
-      const prefix = folder(h, day);
-      const r = await fetch(`${BUCKET}?${new URLSearchParams({ 'list-type': '2', prefix, 'start-after': prefix + from })}`, { cache: 'no-store' });
-      if (!r.ok) throw new Error(`National mosaic: HTTP ${r.status}`);
-      return new Set([...(await r.text()).matchAll(/_(\d{8}-\d{6})\.grib2\.gz<\/Key>/g)].map((m) => m[1]));
-    }));
-    const all = [...lists[0]].filter((s) => lists.every((l) => l.has(s))).sort();
-    if (all.length) return all.at(-1)!;
-  }
-  return null;
+  const [first, ...rest] = await Promise.all(HEIGHTS.map((h) => stamps(product(h), now)));
+  return first.filter((s) => rest.every((l) => l.includes(s))).at(-1) ?? null;
 }
+/** Newest national map: the strongest rain at any height, already worked out by NOAA. */
+export const latestComposite = async (now = Date.now()) => (await stamps(COMPOSITE, now)).at(-1) ?? null;
 
-export async function loadMosaic(stamp: string): Promise<Mosaic> {
-  const files = await Promise.all(HEIGHTS.map(async (h) => {
-    const r = await fetch(url(h, stamp));
-    if (!r.ok) throw new Error(`National mosaic: HTTP ${r.status}`);
-    return r.blob();
-  }));
-  const levels: Uint8Array[] = [];
-  for (const f of files) levels.push(await readGrib(new Uint8Array(await new Response(f.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())));
-  return { time: timeOf(stamp), levels };
+export async function loadLayer(address: string): Promise<Uint8Array<ArrayBuffer>> {
+  const r = await fetch(address);
+  if (!r.ok) throw new Error(`National mosaic: HTTP ${r.status}`);
+  return readGrib(new Uint8Array(await new Response(r.body!.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()));
 }
 
 /** One MRMS GRIB2 file: a fixed lat/lon grid whose values are a 16-bit greyscale PNG. */
-export async function readGrib(b: Uint8Array): Promise<Uint8Array> {
+export async function readGrib(b: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
   if (v.getUint32(0) !== 0x47524942) throw new Error('Not a GRIB file');
   let ref = 0, div = 1;
@@ -68,7 +67,7 @@ export async function readGrib(b: Uint8Array): Promise<Uint8Array> {
 }
 
 /** Unpacks the PNG row by row, halving it as it goes: whole, it would need 50 MB. */
-async function readPng(png: Uint8Array, ref: number, div: number): Promise<Uint8Array> {
+async function readPng(png: Uint8Array, ref: number, div: number): Promise<Uint8Array<ArrayBuffer>> {
   const v = new DataView(png.buffer, png.byteOffset, png.byteLength), parts: BlobPart[] = [];
   for (let p = 8; p < png.length;) {
     const n = v.getUint32(p);

@@ -26,8 +26,24 @@ export function rampCss(): string {
   return `linear-gradient(90deg, ${RAMP.map(([d, c]) => `${c} ${((d - a) / (b - a)) * 100}%`).join(', ')})`;
 }
 
+/** Cubic B-spline smoothing in place, so that drawing needs only plain blended reads and the cells still do not show. */
+function soften(d: Float32Array, nx: number, ny: number, nz: number): Float32Array {
+  for (const [step, count] of [[1, nx], [nx, ny], [nx * ny, nz]]) {
+    for (let start = 0; start < d.length; start++) {
+      if (Math.floor(start / step) % count) { start += step * (count - 1) - 1; continue; } // only the first cell of each line
+      let before = d[start], here = before;
+      for (let i = 0, c = start; i < count; i++, c += step) {
+        const after = i < count - 1 ? d[c + step] : here;
+        d[c] = (before + 4 * here + after) / 6;
+        before = here; here = after;
+      }
+    }
+  }
+  return d;
+}
+
 export function pack(g: Grid): Packed {
-  const { seen, data: dbz, ...box } = g, data = new Uint8Array(dbz.length * 2);
+  const { seen, data: raw, ...box } = g, data = new Uint8Array(raw.length * 2), dbz = soften(raw, g.nx, g.ny, g.nz);
   for (let i = 0; i < dbz.length; i++) {
     data[i * 2] = Math.max(0, Math.min(255, Math.round(((dbz[i] - LOW) / SPAN) * 255)));
     data[i * 2 + 1] = Math.round(seen[i] * 255);
@@ -127,27 +143,11 @@ float detail(vec3 p) {
   return smoothstep(0.0, ${FEATHER}.0, -near.low.x - max(q.x, q.y));
 }
 float toDbz(float v) { return v * ${SPAN}.0 + ${LOW}.0; }
-float quick(vec3 p, float w) {
-  float a = w > 0.0 ? toDbz(texture(nearRain, toTex(near, p)).r) : -10.0, b = w < 1.0 && far.on ? toDbz(texture(farRain, toTex(far, p)).r) : -10.0;
-  return max(a, b);
-}
-float seenAt(vec3 p, float w) {
-  float a = w > 0.0 ? texture(nearRain, toTex(near, p)).g : 0.0, b = w < 1.0 && far.on ? texture(farRain, toTex(far, p)).g : 0.0;
-  return mix(b, a, w);
-}
-// Cubic smoothing in 8 reads, so the coarse cells do not show as facets.
-float cubic(sampler3D s, vec3 q, vec3 count) {
-  vec3 c = q * count - 0.5, f = fract(c); c -= f;
-  vec3 f2 = f * f, f3 = f2 * f;
-  vec3 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0, w3 = f3 / 6.0, w2 = 1.0 - w0 - w1 - w3;
-  vec3 g0 = w0 + w1, g1 = w2 + w3;
-  vec3 a = (c - 0.5 + w1 / g0) / count, b = (c + 1.5 + w3 / g1) / count;
-  return toDbz(g0.z * (g0.y * (g0.x * texture(s, a).r + g1.x * texture(s, vec3(b.x, a.yz)).r) + g1.y * (g0.x * texture(s, vec3(a.x, b.y, a.z)).r + g1.x * texture(s, vec3(b.xy, a.z)).r))
-       + g1.z * (g0.y * (g0.x * texture(s, vec3(a.xy, b.z)).r + g1.x * texture(s, vec3(b.x, a.y, b.z)).r) + g1.y * (g0.x * texture(s, vec3(a.x, b.yz)).r + g1.x * texture(s, b).r)));
-}
-float smoothRain(vec3 p, float w) {
-  float a = w > 0.0 ? cubic(nearRain, toTex(near, p), near.count) : -10.0, b = w < 1.0 && far.on ? cubic(farRain, toTex(far, p), far.count) : -10.0;
-  return mix(b, a, w);
+// Rain strength, and how much of it the radar saw.
+vec2 rainAt(vec3 p, float w) {
+  vec2 a = w > 0.0 ? texture(nearRain, toTex(near, p)).rg : vec2(0.0), b = w < 1.0 && far.on ? texture(farRain, toTex(far, p)).rg : vec2(0.0);
+  vec2 v = mix(b, a, w);
+  return vec2(toDbz(v.x), v.y);
 }
 // How far a ray can safely jump because the blocks around it hold no rain; 0 if they do.
 float gap(Box b, sampler3D busy, vec3 p, vec3 dir) {
@@ -157,10 +157,10 @@ float gap(Box b, sampler3D busy, vec3 p, vec3 dir) {
   return min(0.8 * b.block.x / max(length(dir.xz), 1e-4), 0.6 * b.block.z / max(abs(dir.y), 1e-4));
 }
 vec3 slope(vec3 p, float w) {
-  float e = mix(1.5, 0.6, w);
-  return vec3(smoothRain(p + vec3(e, 0, 0), w) - smoothRain(p - vec3(e, 0, 0), w),
-              smoothRain(p + vec3(0, e, 0), w) - smoothRain(p - vec3(0, e, 0), w),
-              smoothRain(p + vec3(0, 0, e), w) - smoothRain(p - vec3(0, 0, e), w));
+  float e = mix(2.4, 0.9, w); // wider than a cell, so kinks between cells do not show
+  return vec3(rainAt(p + vec3(e, 0, 0), w).x - rainAt(p - vec3(e, 0, 0), w).x,
+              rainAt(p + vec3(0, e, 0), w).x - rainAt(p - vec3(0, e, 0), w).x,
+              rainAt(p + vec3(0, 0, e), w).x - rainAt(p - vec3(0, 0, e), w).x);
 }
 vec3 colour(float dbz) { return texture(ramp, vec2((dbz - ${RAMP[0][0]}.0) / ${RAMP.at(-1)![0] - RAMP[0][0]}.0, 0.5)).rgb; }
 
@@ -199,30 +199,30 @@ void main() {
   vec2 under = reach(dir, 0.0), top = reach(dir, lid);
   float hit = under.x <= under.y && under.x > 0.0 ? under.x : 1e6;
   vec2 span = height < lid ? vec2(0.0, top.y) : (top.x <= top.y && top.x > 0.0 ? top : vec2(1.0, 0.0));
-  span.y = min(min(span.y, hit), ${REACH}.0);
+  span.y = min(min(span.y, hit), min(${REACH}.0, 3.5 * haze)); // beyond that, haze hides all but 3%
   // A different start for each pixel turns step banding into fine grain.
   float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  float t = span.x + max(0.35, span.x * 0.01) * jitter, stride = 0.35;
+  float t = span.x + max(0.4, span.x * 0.014) * jitter, stride = 0.4;
   vec3 sum = vec3(0.0), edge = vec3(0.0); // the rain itself, and its outline
   float clear = 1.0, open = 1.0, before = -10.0;
   for (int i = 0; i < 420 && t < span.y && clear > 0.02; i++, t += stride) {
-    stride = max(0.35, t * 0.01); // distant storms need less detail
+    stride = max(0.4, t * 0.014); // distant storms need less detail
     vec3 p = dir * t;
     float leap = min(far.on ? gap(far, farBusy, p, dir) : 1e6, near.on ? gap(near, nearBusy, p, dir) : 1e6);
     if (leap > stride) { stride = min(leap, 16.0); before = -10.0; continue; }
     float w = detail(p);
-    if (quick(p, w) < minDbz - 14.0) { before = -10.0; continue; }
-    float dbz = smoothRain(p, w);
+    vec2 rain = rainAt(p, w);
+    float dbz = rain.x;
     if (dbz >= minDbz) {
-      float seen = seenAt(p, w); // fades out where the beam passed overhead
+      float seen = rain.y; // fades out where the beam passed overhead
       // Air between you and the storm pales it. Over a photo the real haze is already there, so thin the storm instead.
       float crisp = exp(-t / haze), show = plane ? 1.0 : crisp;
-      if (before < minDbz) { // entering the storm: a lit skin gives it one clear outline
+      if (before < minDbz && clear > 0.2) { // past that, rain in front hides it; entering the storm: a lit skin gives it one clear outline
         float back = stride * clamp((dbz - minDbz) / max(dbz - before, 0.01), 0.0, 1.0);
         vec3 n = -normalize(slope(p - dir * back, w) + 1e-5);
         float light = 0.78 + 0.35 * max(dot(n, sun), 0.0) + 0.08 * n.y;
         float skin = mix(0.1, 0.55, pow(1.0 - abs(dot(n, dir)), 2.0)) * seen * crisp; // distant outlines would pile up into a line along the horizon
-        skin *= clear; // rain in front hides it
+        skin *= clear;
         edge += open * skin * mix(HORIZON, light * colour(minDbz), plane ? crisp : 1.0); open *= 1.0 - skin;
       }
       // Stronger rain is denser, so cores glow through the lighter rain around them.
