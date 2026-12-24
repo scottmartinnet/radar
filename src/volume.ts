@@ -203,8 +203,8 @@ void main() {
   // A different start for each pixel turns step banding into fine grain.
   float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   float t = span.x + max(0.35, span.x * 0.01) * jitter, stride = 0.35;
-  vec3 sum = vec3(0.0);
-  float clear = 1.0, before = -10.0;
+  vec3 sum = vec3(0.0), edge = vec3(0.0); // the rain itself, and its outline
+  float clear = 1.0, open = 1.0, before = -10.0;
   for (int i = 0; i < 420 && t < span.y && clear > 0.02; i++, t += stride) {
     stride = max(0.35, t * 0.01); // distant storms need less detail
     vec3 p = dir * t;
@@ -220,18 +220,22 @@ void main() {
       if (before < minDbz) { // entering the storm: a lit skin gives it one clear outline
         float back = stride * clamp((dbz - minDbz) / max(dbz - before, 0.01), 0.0, 1.0);
         vec3 n = -normalize(slope(p - dir * back, w) + 1e-5);
-        float light = 0.62 + 0.5 * max(dot(n, sun), 0.0) + 0.12 * n.y;
-        float skin = mix(0.12, 0.6, pow(1.0 - abs(dot(n, dir)), 2.0)) * seen * show;
-        sum += clear * skin * mix(HORIZON, light * colour(minDbz), plane ? crisp : 1.0); clear *= 1.0 - skin;
+        float light = 0.78 + 0.35 * max(dot(n, sun), 0.0) + 0.08 * n.y;
+        float skin = mix(0.1, 0.55, pow(1.0 - abs(dot(n, dir)), 2.0)) * seen * crisp; // distant outlines would pile up into a line along the horizon
+        skin *= clear; // rain in front hides it
+        edge += open * skin * mix(HORIZON, light * colour(minDbz), plane ? crisp : 1.0); open *= 1.0 - skin;
       }
       // Stronger rain is denser, so cores glow through the lighter rain around them.
       float dense = 0.035 + 0.5 * pow(clamp((dbz - 18.0) / 42.0, 0.0, 1.3), 2.5);
+      dense *= smoothstep(0.0, 6.0, dbz - minDbz) * 0.85 + 0.15; // thins out toward the edge
       float a = (1.0 - exp(-dense * seen * stride)) * show;
       sum += clear * a * mix(HORIZON, colour(dbz), plane ? crisp : 1.0); clear *= 1.0 - a;
     }
     before = dbz;
   }
-  outColor = vec4(sum, 1.0 - clear) * strength;
+  // Outlines belong against the sky. Inside or in front of heavier rain they only clutter it.
+  float bare = clear * clear;
+  outColor = vec4(sum + edge * bare, 1.0 - clear * (1.0 - (1.0 - open) * bare)) * strength;
   if (plane) {
     vec3 behind = hit < 1e5 ? floorColour(dir, hit) : mix(HORIZON, ZENITH, 1.0 - exp(-max(dir.y + 2.0 * sqrt(height * BEND), 0.0) * 4.0));
     outColor = vec4(outColor.rgb + (1.0 - outColor.a) * behind, 1.0);
