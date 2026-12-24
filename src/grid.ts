@@ -43,6 +43,7 @@ export function findMotion(vol: Volume, lat: number, lon: number, radiusKm = 70)
     const score = ab / Math.sqrt(aa * bb || 1);
     if (score > best) { best = score; bi = si; bj = sj; }
   }
+  if (best < 0.5) return { east: 0, north: 0 }; // too little rain to follow
   return { east: (bi * step) / dt, north: (bj * step) / dt };
 }
 

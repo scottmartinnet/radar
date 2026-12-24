@@ -37,6 +37,8 @@ export class Nav {
     this.east = clamp(this.east + right * c + forward * s, -REACH, REACH);
     this.north = clamp(this.north - right * s + forward * c, -REACH, REACH);
   }
+  /** Back to the starting view, over the origin. */
+  reset(heading: number) { this.east = this.north = this.tilt = 0; this.level = sliderAt(START_KM); this.heading = heading; }
   faceNorth() { this.heading = 0; this.tilt = 0; }
 
   /**

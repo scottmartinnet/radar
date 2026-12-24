@@ -17,6 +17,13 @@ export interface Sweep {
 }
 export interface Volume { lat: number; lon: number; altKm: number; sweeps: Sweep[] }
 
+/** Averages a few gates of correlation, which is noisy one gate at a time. */
+function isWeather(rho: (number | null)[], k: number): boolean {
+  let sum = 0, n = 0;
+  for (let q = Math.max(0, k - 3); q <= k + 3 && q < rho.length; q++) { const r = rho[q]; if (r !== null) { sum += r; n++; } }
+  return n === 0 || sum / n > 0.8;
+}
+
 export function decode(file: Uint8Array): Volume {
   const radar = new Level2Radar(file, { logger: false });
   const sweeps: Sweep[] = [];
@@ -37,10 +44,12 @@ export function decode(file: Uint8Array): Volume {
       const az = (i * 360) / rays;
       while (j < sorted.length - 1 && Math.abs(sorted[j + 1].azimuth - az) <= Math.abs(sorted[j].azimuth - az)) j++;
       const ray = az < 1 && 360 - sorted.at(-1)!.azimuth + az < Math.abs(sorted[j].azimuth - az) ? sorted.at(-1)! : sorted[j];
-      const data = ray.reflect!.moment_data;
+      const data = ray.reflect!.moment_data, rho = ray.rho?.moment_data;
       for (let k = 0; k < data.length; k++) {
         const d = data[k];
-        if (d !== null && d > EMPTY_DBZ) dbz[i * gates + k] = d;
+        if (d === null || d <= EMPTY_DBZ) continue;
+        if (rho && d < 45 && !isWeather(rho, k)) continue;
+        dbz[i * gates + k] = d;
       }
     }
     const els = radials.map((r) => r.elevation_angle).sort((a, b) => a - b);

@@ -3,6 +3,7 @@ import { RAD } from './geo';
 import { attachGestures } from './gestures';
 import { EYE_KM, Nav } from './nav';
 import { CURVE, march, rampCss, volumeMesh, type Eye, type Packed, type VolumeMesh } from './volume';
+import { STATIONS, latestScan, near } from './stations';
 import type { Job, Reply } from './worker';
 
 interface Scene {
@@ -24,7 +25,7 @@ photo.colorSpace = THREE.SRGBColorSpace;
 const sky = new THREE.Color('#5f86ad');
 // 35 mm equivalents are by diagonal; the photo is 3:4.
 const half = 21.63 / info.focal35mm, photoFov = (2 * Math.atan(half / Math.hypot(1, info.aspect))) / RAD;
-let photoMode = false, dHeading = 0, pitch = info.pitchDeg;
+let photoMode = false, demo = false, dHeading = 0, pitch = info.pitchDeg;
 const nav = new Nav(info.headingDeg);
 const heading = () => (photoMode ? info.headingDeg + dHeading : nav.heading);
 /** Vertical field of view when flying; wider on tall phone screens so storms still fit across. */
@@ -145,26 +146,114 @@ function probe(e: PointerEvent) {
   });
 }
 
-$('title').textContent = info.title;
+const status = (text: string) => { $('status').textContent = text; };
 const link = document.createElement('a'); link.href = info.source; link.textContent = info.credit;
-$('credit').append(link, '. Radar: NOAA NEXRAD.');
+$('credit').append(link);
 new ResizeObserver(redraw).observe(stage);
 
+interface Place { lat: number; lon: number; groundKm: number; title: string; heading: number }
+let place: Place | null = null, shown: { scans: string[]; motion: string; scanned: number; rain: boolean } | null = null;
+let id = 0, wanted: string[] = [], ready: () => void;
+const workerReady = new Promise<void>((r) => { ready = r; });
 const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
-worker.onerror = (e) => { $('status').textContent = `Radar failed: ${e.message}`; };
+worker.onerror = (e) => status(`Radar failed: ${e.message}`);
 worker.onmessage = ({ data }: MessageEvent<Reply>) => {
-  if ('ready' in data) { worker.postMessage(job); return; }
-  if ('step' in data) { $('status').textContent = `${data.step}…`; return; }
-  if ('error' in data) { $('status').textContent = `Radar failed: ${data.error}`; return; }
-  $('status').textContent = '';
+  if ('ready' in data) { ready(); return; }
+  if (data.id !== id) return; // for a place or scan we have since left
+  if ('step' in data) { if (!shown) status(`${data.step}…`); return; }
+  if ('error' in data) { wanted = []; status(`Radar failed: ${data.error}`); return; }
+  status('');
+  if (storm) { scene.remove(storm.mesh); storm.dispose(); }
   volume = data.volume; storm = volumeMesh(volume); scene.add(storm.mesh);
-  const { east, north } = data.motion;
-  $('facts').textContent = `Storms moving toward ${((Math.atan2(east, north) / RAD + 360) % 360).toFixed(0)}° at ${(Math.hypot(east, north) * 3600 * MI).toFixed(0)} mph. `
-    + `Built in ${(data.ms / 1000).toFixed(1)} s. Large grid squares are 10 miles; the white dot is where the photo was taken.`;
-  redraw();
+  const { east, north } = data.motion, mph = Math.hypot(east, north) * 3600 * MI;
+  shown = {
+    scans: wanted, scanned: data.scanned, rain: data.rain,
+    motion: mph > 1 && data.rain ? `Storms moving toward ${((Math.atan2(east, north) / RAD + 360) % 360).toFixed(0)}° at ${mph.toFixed(0)} mph.` : '',
+  };
+  describe(); redraw();
 };
-const job: Job = {
-  urls: info.radars.map((r) => new URL(base + r, location.href).href), lat: info.lat, lon: info.lon, altKm: info.altM / 1000,
-  time: Date.parse(info.time),
-};
+
+function describe() {
+  if (!shown) { $('facts').textContent = ''; return; }
+  const names = shown.scans.map((s) => STATIONS.find((x) => x.id === s.slice(0, 4))?.name ?? s.slice(0, 4)).join(' and ');
+  const age = Math.max(0, Math.round((Date.now() - shown.scanned) / 60e3));
+  $('facts').textContent = [
+    shown.rain ? '' : 'No rain within about 55 miles.', shown.motion,
+    `Radar: ${names}${demo ? '' : `, scanned ${age < 1 ? 'less than a minute' : `${age} min`} ago`}.`,
+    'Large grid squares are 10 miles; the white dot is your starting point.',
+  ].filter(Boolean).join(' ');
+}
+
+/** Show a place. Scans are fixed for the demo; otherwise the newest are fetched and kept up to date. */
+async function go(next: Place, scans?: string[]) {
+  const mine = ++id;
+  place = next; demo = !!scans; shown = null; wanted = [];
+  if (storm) { scene.remove(storm.mesh); storm.dispose(); storm = null; volume = null; }
+  $('probe').textContent = 'Point at a storm for its distance and height.';
+  nav.reset(next.heading); $('title').textContent = next.title;
+  document.body.classList.toggle('demo', demo);
+  if (!demo) setMode(false);
+  describe(); redraw(); status('Finding radar scans…');
+  await workerReady;
+  if (mine !== id) return;
+  if (scans) send(scans, Date.parse(info.time)); else await refresh();
+}
+function send(scans: string[], time: number) {
+  wanted = scans;
+  worker.postMessage({ id, scans, lat: place!.lat, lon: place!.lon, groundKm: place!.groundKm, time } satisfies Job);
+}
+
+let checking = false;
+async function refresh() {
+  if (!place || demo || checking || document.hidden) return;
+  const mine = id;
+  checking = true;
+  try {
+    const scans: string[] = [];
+    for (const s of near(place.lat, place.lon)) { // the two nearest that are working
+      const scan = await latestScan(s.id);
+      if (scan) scans.push(scan);
+      if (scans.length === 2) break;
+    }
+    if (mine !== id) return;
+    if (!scans.length) status('No working radar within 140 miles.');
+    else if (scans.join() !== wanted.join()) send(scans, Date.now());
+  } catch (e) {
+    if (mine === id) status(`Could not check for new scans: ${e instanceof Error ? e.message : e}`);
+  } finally {
+    checking = false;
+    if (mine !== id) void refresh(); // the place changed while we were asking
+  }
+}
+setInterval(() => { describe(); void refresh(); }, 30e3);
+document.addEventListener('visibilitychange', () => { describe(); void refresh(); });
+
+const where = $<HTMLSelectElement>('where');
+const group = document.createElement('optgroup'); group.label = 'Radar stations';
+for (const s of STATIONS) group.append(new Option(s.name, s.id));
+where.append(group);
+const showDemo = () => go({ lat: info.lat, lon: info.lon, groundKm: info.altM / 1000, title: info.title, heading: info.headingDeg }, info.radars);
+function choose(value: string) {
+  where.value = value;
+  try { localStorage.setItem('where', value); } catch { /* private browsing */ }
+  const s = STATIONS.find((x) => x.id === value);
+  if (value === 'demo') void showDemo();
+  else if (s) void go({ lat: s.lat, lon: s.lon, groundKm: s.elevM / 1000, title: s.name, heading: 0 });
+  else {
+    const mine = ++id;
+    status('Finding your location…');
+    const failed = (why: string) => { if (mine === id) { where.value = 'demo'; void showDemo(); $('note').textContent = why; } };
+    if (!isSecureContext || !navigator.geolocation) { failed('Your location needs a secure (https) page. Pick a radar station, or look at the demo.'); return; }
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      if (mine !== id) return;
+      const { latitude: lat, longitude: lon } = coords, s0 = near(lat, lon)[0];
+      if (!s0) { failed('There is no US weather radar near you. Pick a radar station, or look at the demo.'); return; }
+      void go({ lat, lon, groundKm: s0.elevM / 1000, title: 'Your location', heading: 0 });
+    }, () => failed('Your location is not available. Pick a radar station, or look at the demo.'), { timeout: 15e3, maximumAge: 300e3 });
+  }
+}
+where.onchange = () => { $('note').textContent = ''; choose(where.value); };
+let saved = 'here';
+try { saved = localStorage.getItem('where') ?? 'here'; } catch { /* private browsing */ }
 setMode(false);
+choose(saved === 'demo' || STATIONS.some((s) => s.id === saved) ? saved : 'here');

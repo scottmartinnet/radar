@@ -13,7 +13,9 @@
   <p id="status" role="status"></p></main>
 <aside>
   <h1 id="title"></h1>
-  <div class="modes" role="group" aria-label="View">
+  <label>Location <select id="where"><option value="here">My location</option><option value="demo">Demo: Columbus, 2024</option></select></label>
+  <p id="note" role="status"></p>
+  <div class="modes demo-only" role="group" aria-label="View">
     <button id="photo-mode" aria-pressed="false">Photo</button><button id="look-mode" aria-pressed="true">Fly</button>
   </div>
   <fieldset><legend>Rain strength</legend>
@@ -33,7 +35,7 @@
     <p><b>Keys:</b> arrows move, Q and E turn, R and F tilt, Page Up and Page Down change altitude.</p>
     <p>On the ground, dragging looks around.</p></details>
   <p id="facts"></p>
-  <p id="credit"></p>
+  <p id="credit" class="demo-only"></p>
 </aside>
 <script type="module" src="/src/main.ts"></script>
 </body>

@@ -163,7 +163,7 @@ void main() {
   if (plane && hit < 1e5) outColor = vec4(outColor.rgb + (1.0 - outColor.a) * floorColour(dir, hit), 1.0);
 }`;
 
-export interface VolumeMesh { mesh: THREE.Mesh; update(camera: THREE.PerspectiveCamera, view: { eye: Eye; strength: number; minDbz: number; plane: boolean; pixel: number }): void }
+export interface VolumeMesh { mesh: THREE.Mesh; update(camera: THREE.PerspectiveCamera, view: { eye: Eye; strength: number; minDbz: number; plane: boolean; pixel: number }): void; dispose(): void }
 
 export function volumeMesh(v: Packed): VolumeMesh {
   const rain = new THREE.Data3DTexture(v.data, v.nx, v.ny, v.nz);
@@ -198,6 +198,7 @@ export function volumeMesh(v: Packed): VolumeMesh {
   mesh.frustumCulled = false;
   return {
     mesh,
+    dispose() { for (const t of [rain, shade, uniforms.ramp.value]) t.dispose(); material.dispose(); geometry.dispose(); },
     update(camera, { eye, strength, minDbz, plane, pixel }) {
       uniforms.unproject.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
       uniforms.eye.value.set(eye.east, eye.north, eye.height); uniforms.plane.value = plane; uniforms.pixel.value = pixel;

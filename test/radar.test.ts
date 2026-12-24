@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { beamTo, fromLocal, toLocal, toView } from '../src/geo';
 import { march, pack } from '../src/volume';
+import { near, scanUrl } from '../src/stations';
 import { Nav, heightAt, sliderAt } from '../src/nav';
 import { EMPTY_DBZ, sample, type Sweep, type Volume } from '../src/level2';
 import { buildGrid, findMotion } from '../src/grid';
@@ -83,5 +84,15 @@ describe('flying', () => {
     const n = new Nav(0); n.setLevel(sliderAt(1)); n.lean(-n.pitch);
     n.drag([0, 0.01], [0, -0.05]);
     expect(n.north).toBeGreaterThan(0); expect(n.north).toBeLessThan(1);
+  });
+});
+
+describe('live scans', () => {
+  it('finds the nearest stations first', () => expect(near(40.05, -82.85).slice(0, 2).map((s) => s.id)).toEqual(['KILN', 'KCLE']));
+  it('builds a scan address from its name', () =>
+    expect(scanUrl('KILN20240817_214815_V06')).toBe('https://unidata-nexrad-level2.s3.amazonaws.com/2024/08/17/KILN/KILN20240817_214815_V06'));
+  it('reports no motion under clear skies', () => {
+    const clear = fake([0.5, 1.5, 0.5], [0, 60, 300], () => [900, 900]);
+    expect(findMotion(clear, 40, -83)).toEqual({ east: 0, north: 0 });
   });
 });
