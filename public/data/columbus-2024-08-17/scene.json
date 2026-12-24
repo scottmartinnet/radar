@@ -1,0 +1,15 @@
+{
+  "title": "Columbus, Ohio, 17 August 2024",
+  "photo": "photo.jpg",
+  "credit": "Photo: EF5, Wikimedia Commons, CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Cumulonimbus_cloud_in_Columbus,_OH.jpg",
+  "time": "2024-08-17T21:48:53Z",
+  "lat": 40.0473889,
+  "lon": -82.8478167,
+  "altM": 299,
+  "headingDeg": 63.41,
+  "pitchDeg": 23,
+  "focal35mm": 34,
+  "aspect": 0.75,
+  "radars": ["KILN20240817_214815_V06", "KCLE20240817_214600_V06"]
+}

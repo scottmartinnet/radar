@@ -1,0 +1,30 @@
+:root { color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; background: #10151b; color: #e6ebf0; }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; display: grid; grid-template-columns: 1fr 290px; }
+#stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+#stage canvas { position: absolute; display: block; }
+#view { touch-action: none; user-select: none; -webkit-user-select: none; }
+#marks { pointer-events: none; }
+#status { position: absolute; left: 16px; bottom: 12px; margin: 0; padding: 4px 10px; background: #000a; border-radius: 4px; }
+#status:empty { display: none; }
+aside { padding: 16px; overflow: auto; border-left: 1px solid #2a333d; }
+h1 { font-size: 17px; margin: 0 0 12px; }
+fieldset { border: 0; border-top: 1px solid #2a333d; margin: 14px 0 0; padding: 8px 0 0; }
+legend { padding: 0 8px 0 0; color: #9fb0c0; }
+label { display: block; margin: 6px 0; }
+output { float: right; font-variant-numeric: tabular-nums; }
+input[type=range] { width: 100%; }
+#ramp { height: 12px; border-radius: 3px; }
+.ends { display: flex; justify-content: space-between; font-size: 13px; color: #9fb0c0; }
+button { font: inherit; color: inherit; background: #202a34; border: 1px solid #3a4753; border-radius: 4px; padding: 5px 12px; }
+button[aria-pressed=true] { background: #2d5f8f; border-color: #4c86bd; }
+.modes { display: flex; gap: 6px; }
+#credit { color: #9fb0c0; font-size: 13px; }
+a { color: #8cc4ff; }
+body.fly .photo-only, body:not(.fly) .fly-only { display: none !important; }
+#compass { position: absolute; top: 12px; right: 14px; width: 44px; height: 44px; padding: 0; border-radius: 50%; background: #10151bcc; display: grid; place-items: center; }
+#height { position: absolute; right: 8px; top: 72px; bottom: 56px; max-height: 420px; width: 78px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
+#height output { float: none; padding: 2px 8px; border-radius: 4px; background: #10151bcc; white-space: nowrap; }
+#height input { flex: 1; min-height: 0; width: 44px; margin: 0; writing-mode: vertical-lr; direction: rtl; touch-action: none; pointer-events: auto; }
+details { margin: 14px 0; }
+@media (max-width: 700px) { body { grid-template: 65dvh 1fr / 1fr; } aside { border-left: 0; } }
