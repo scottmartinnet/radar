@@ -307,10 +307,13 @@ function setUp(t: THREE.Data3DTexture) {
   t.format = THREE.RGFormat; t.minFilter = t.magFilter = THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true;
   return t;
 }
-function rampTexture() {
+/** The colours as a 256-pixel strip, and one at a time. */
+export function rampStrip() {
   const strip = document.createElement('canvas'); strip.width = 256; strip.height = 1;
   const g = strip.getContext('2d')!, fill = g.createLinearGradient(0, 0, 256, 0), a = RAMP[0][0], b = RAMP.at(-1)![0];
   for (const [d, c] of RAMP) fill.addColorStop((d - a) / (b - a), c);
   g.fillStyle = fill; g.fillRect(0, 0, 256, 1);
-  return new THREE.CanvasTexture(strip);
+  const px = g.getImageData(0, 0, 256, 1).data;
+  return { strip, colour: (dbz: number) => { const i = Math.round(Math.max(0, Math.min(1, (dbz - a) / (b - a))) * 255) * 4; return [px[i], px[i + 1], px[i + 2]]; } };
 }
+const rampTexture = () => new THREE.CanvasTexture(rampStrip().strip);

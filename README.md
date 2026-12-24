@@ -7,6 +7,8 @@ Live scans come straight from NOAA's public archive, for your location or any ra
 update as new ones arrive (every 4-10 minutes). Your location stays on your device, though the
 stations it fetches do reveal roughly where you are to the archive.
 
+It opens on a national map of the strongest rain at any height. Click a place to go there in 3D.
+
 Near you, detail comes from the two closest radars. Farther out, to about 250 miles, storms come from
 NOAA's national 3D mosaic (MRMS), thinned to 2 km cells. Both reload as you fly.
 
@@ -23,4 +25,5 @@ taken at the same moment.
 ## Credits
 
 Radar: NOAA NEXRAD and MRMS. Photo: [EF5, Wikimedia Commons, CC0](https://commons.wikimedia.org/wiki/File:Cumulonimbus_cloud_in_Columbus,_OH.jpg).
+State outlines: [us-atlas](https://github.com/topojson/us-atlas).
 Decoder: [nexrad-level-2-data](https://github.com/netbymatt/nexrad-level-2-data).

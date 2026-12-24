@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { beamTo, fromLocal, toLocal, toView } from '../src/geo';
 import { busyBlocks, frame, march, pack } from '../src/volume';
 import { HEIGHTS, cropMosaic, stampOf, timeOf, unfilter } from '../src/mosaic';
+import { MAP_H, MAP_W, byteDbz, flatten, projection } from '../src/nation';
 import { near, scanUrl } from '../src/stations';
 import { Nav, heightAt, sliderAt } from '../src/nav';
-import { EMPTY_DBZ, sample, type Sweep, type Volume } from '../src/level2';
+import { EMPTY_DBZ } from '../src/rain';
+import { sample, type Sweep, type Volume } from '../src/level2';
 import { buildGrid, findMotion } from '../src/grid';
 
 describe('geometry', () => {
@@ -139,4 +141,23 @@ it('never marks air next to rain as empty', () => {
   const at = (i: number, j: number, k: number) => b.data[(((k / b.up) | 0) * b.ny + ((j / b.across) | 0)) * b.nx + ((i / b.across) | 0)];
   for (const [i, j, k] of [[12, 23, 9], [12 + b.across, 23, 9], [12, 23 - b.across, 9], [12, 23, 9 + b.up]]) expect(at(i, j, k)).toBe(200);
   expect(at(12 + 3 * b.across, 23, 9)).toBe(0);
+});
+
+describe('national map', () => {
+  it('holds all of the lower 48', () => {
+    for (const [lat, lon] of [[48.4, -124.7], [32.5, -117.1], [24.5, -81.8], [25.8, -97.1], [47.4, -68.3], [44.8, -66.9], [49.4, -95.2]]) {
+      const [x, y] = projection([lon, lat])!;
+      expect(x).toBeGreaterThan(0); expect(x).toBeLessThan(MAP_W); expect(y).toBeGreaterThan(0); expect(y).toBeLessThan(MAP_H);
+    }
+  });
+  it('puts the strongest rain at any height where it belongs', () => {
+    const levels = HEIGHTS.map(() => new Uint8Array(3500 * 1750).fill(1));
+    const i = Math.round((-83 + 129.995) / 0.02), j = Math.round((54.995 - 40) / 0.02);
+    for (let b = -3; b <= 3; b++) for (let a = -3; a <= 3; a++) levels[4][(j + b) * 3500 + i + a] = 181; // 50 dBZ aloft
+    for (const l of levels) l.fill(0, 600 * 3500, 610 * 3500); // a band no radar sees, near 42.9N
+    const map = flatten({ time: 0, levels }), at = (lat: number, lon: number) => { const [x, y] = projection([lon, lat])!; return map[Math.floor(y) * MAP_W + Math.floor(x)]; };
+    expect(byteDbz(at(40, -83))).toBeCloseTo(50, 5);
+    expect(byteDbz(at(40.3, -83))).toBeCloseTo(-10, 5);
+    expect(at(54.995 - 605 * 0.02, -100)).toBe(0);
+  });
 });

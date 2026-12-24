@@ -1,8 +1,6 @@
 import './bz2-url';
 import Level2Radar from 'nexrad-level-2-data';
-
-/** What the grid holds where the radar saw nothing. */
-export const EMPTY_DBZ = -10;
+import { EMPTY_DBZ } from './rain';
 
 export interface Sweep {
   el: number;

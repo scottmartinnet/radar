@@ -1,4 +1,4 @@
-import { EMPTY_DBZ } from './level2';
+import { EMPTY_DBZ } from './rain';
 import { fromLocal } from './geo';
 import type { Grid, Motion } from './grid';
 
@@ -9,9 +9,11 @@ import type { Grid, Motion } from './grid';
 export const HEIGHTS = ['01.00', '02.00', '03.00', '04.50', '06.00', '08.00', '10.00', '13.00', '16.00'];
 const BUCKET = 'https://noaa-mrms-pds.s3.amazonaws.com/';
 const NI = 7000, NJ = 3500, NORTH = 54.995, WEST = -129.995, CELL = 0.01;
-const W = NI / 2, H = NJ / 2;
+export const W = NI / 2, H = NJ / 2;
 /** Stored bytes: 0 = no radar sees here, 1 and up = dBZ from EMPTY_DBZ in thirds. */
-const MISSING = 0, SCALE = 3;
+export const MISSING = 0, SCALE = 3;
+/** Column and row (fractional) of a place; half-size cells sit half a cell in. */
+export const cellAt = (lat: number, lon: number): [number, number] => [(lon - WEST) / (2 * CELL) - 0.25, (NORTH - lat) / (2 * CELL) - 0.25];
 
 export interface Mosaic { time: number; levels: Uint8Array[] }
 
@@ -123,8 +125,7 @@ export function cropMosaic(m: Mosaic, lat: number, lon: number, time: number, mo
   let covered = false;
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const [la, lo] = fromLocal(lat, lon, -halfKm + i * dx - motion.east * dt, -halfKm + j * dx - motion.north * dt);
-    const x = (lo - WEST) / (2 * CELL) - 0.25, y = (NORTH - la) / (2 * CELL) - 0.25; // half-size cells sit half a cell in
-    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    const [x, y] = cellAt(la, lo), x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
     if (x0 < 0 || y0 < 0 || x0 >= W - 1 || y0 >= H - 1) continue;
     let low = -1;
     for (let q = 0; q <= top; q++) {

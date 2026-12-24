@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { RAD, toLocal } from './geo';
-import type { FarJob, FarReply } from './far.worker';
+import type { FarJob, FarReply, NationJob, NationReply } from './far.worker';
 import type { Motion } from './grid';
 import { attachGestures } from './gestures';
+import { NationMap, type Spot } from './map';
 import { EYE_KM, Nav } from './nav';
 import { CURVE, StormView, march, rampCss, type Eye } from './volume';
 import { STATIONS, groundAt, latestScan, near } from './stations';
@@ -28,7 +29,7 @@ const storm = new StormView();
 scene.add(storm.mesh);
 // 35 mm equivalents are by diagonal; the photo is 3:4.
 const half = 21.63 / info.focal35mm, photoFov = (2 * Math.atan(half / Math.hypot(1, info.aspect))) / RAD;
-let photoMode = false, dHeading = 0, pitch = info.pitchDeg;
+let photoMode = false, national = false, dHeading = 0, pitch = info.pitchDeg;
 const nav = new Nav(info.lat, info.lon, info.headingDeg);
 const heading = () => (photoMode ? info.headingDeg + dHeading : nav.heading);
 /** Vertical field of view when flying; wider on tall phone screens so storms still fit across. */
@@ -65,6 +66,7 @@ function draw() {
   scene.background = photoMode ? photo : null;
   const strength = +$<HTMLInputElement>('opacity').value;
   const min = +$<HTMLInputElement>('min').value;
+  map.setMin(min);
   storm.update(camera, eye(), { origin, strength, minDbz: min, plane: !photoMode, pixel: (camera.fov * RAD) / (h * ratio) });
   renderer.render(scene, camera);
   drawMarks(w, h, ratio);
@@ -130,7 +132,7 @@ canvas.onpointermove = (e) => {
   redraw();
 };
 const moving = attachGestures(canvas, nav, {
-  active: () => !photoMode, changed: () => { redraw(); moved(); }, degPerPx: () => camera.fov / canvas.clientHeight,
+  active: () => !photoMode && !national, changed: () => { redraw(); moved(); }, degPerPx: () => camera.fov / canvas.clientHeight,
   aim: (p) => {
     const k = Math.tan((camera.fov / 2) * RAD) / (canvas.clientHeight / 2);
     return [(p.x - canvas.clientWidth / 2) * k, (canvas.clientHeight / 2 - p.y) * k];
@@ -169,7 +171,7 @@ let id = 0, demo = false;
 /** Where the detailed scans are centred. They follow you, but only once you pause: each is several MB. */
 let centre: Point | null = null, wanted = '';
 let shown: { scans: string[]; motion: Motion; scanned: number; rain: boolean } | null = null;
-let farTime = 0, farAsked: Point | null = null, farChecked = 0;
+let farTime = 0, mapTime = 0, farAsked: Point | null = null, farChecked = 0;
 
 let ready: () => void;
 const workerReady = new Promise<void>((r) => { ready = r; });
@@ -187,7 +189,13 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
 };
 
 const farWorker = new Worker(new URL('./far.worker.ts', import.meta.url), { type: 'module' });
-farWorker.onmessage = ({ data }: MessageEvent<FarReply>) => {
+farWorker.onerror = (e) => status(`National mosaic failed: ${e.message}`);
+farWorker.onmessage = ({ data }: MessageEvent<FarReply | NationReply>) => {
+  if ('nation' in data) {
+    if (data.nation) { map.set(data.nation); mapTime = data.time; } else farChecked = 0;
+    if (national) { status(data.nation ? '' : `National map failed: ${data.error}`); describe(); }
+    return;
+  }
   if (data.id !== id) return;
   if ('error' in data) { farChecked = 0; farAsked = null; status(`Distant storms failed: ${data.error}`); return; }
   storm.set('far', data.grid && { lat: data.lat, lon: data.lon, grid: data.grid });
@@ -205,8 +213,13 @@ function askFar(check: boolean) {
 }
 
 function describe() {
-  if (!shown) { $('facts').textContent = ''; return; }
   const age = (t: number) => { const m = Math.max(0, Math.round((Date.now() - t) / 60e3)); return m < 1 ? 'under a minute old' : `${m} min old`; };
+  if (national) {
+    $('facts').textContent = 'Click or tap a place to see its storms in 3D. Drag to move, scroll or pinch to zoom.'
+      + (mapTime ? ` Colours show the strongest rain at any height, ${age(mapTime)}. Darker areas are out of radar range.` : '');
+    return;
+  }
+  if (!shown) { $('facts').textContent = ''; return; }
   const names = shown.scans.map((s) => STATIONS.find((x) => x.id === s.slice(0, 4))?.name ?? s.slice(0, 4)).join(' and ');
   const { east, north } = shown.motion, mph = Math.hypot(east, north) * 3600 * MI;
   $('facts').textContent = [
@@ -214,22 +227,56 @@ function describe() {
     mph > 1 && shown.rain ? `Storms moving toward ${((Math.atan2(east, north) / RAD + 360) % 360).toFixed(0)}° at ${mph.toFixed(0)} mph.` : '',
     `Detail from ${names}${demo ? '' : `, ${age(shown.scanned)}`}.`,
     farTime ? `Distant storms from the national mosaic${demo ? '' : `, ${age(farTime)}`}.` : '',
-    'Large grid squares are 10 miles; the white dot is your starting point.',
+    'Large grid squares are 10 miles; the white dot is ' + (where.value === 'spot' ? 'the place you picked.' : 'your starting point.'),
   ].filter(Boolean).join(' ');
 }
 
+const map = new NationMap($<HTMLCanvasElement>('map'), (at, covered) => {
+  const [station] = near(at.lat, at.lon);
+  if (!covered && !station) { $('note').textContent = 'No US weather radar covers that spot.'; return; }
+  where.value = 'spot'; $('note').textContent = '';
+  void go({ ...at, title: station ? `Near ${station.name}` : 'Chosen place', heading: 0 }, undefined, at);
+});
+const FAR_EVERY = 5 * 60e3;
+let place = { title: '', where: '' };
+function askNation() {
+  const check = Date.now() - farChecked > FAR_EVERY;
+  if (check) farChecked = Date.now();
+  if (!mapTime) status('Loading the national map…');
+  farWorker.postMessage({ nation: true, check } satisfies NationJob);
+}
+/** Switch between the national map and the 3D view, optionally closing in on a place. */
+function setNation(next: boolean, to?: Spot) {
+  if (next && !national) { place.where = where.value; map.here = centre && { lat: nav.lat, lon: nav.lon }; }
+  national = next;
+  document.body.classList.toggle('national', next); document.body.classList.toggle('placed', !!centre);
+  $('nation').textContent = next ? 'Back to 3D' : 'National map';
+  $('title').textContent = next ? 'National map' : place.title;
+  status('');
+  if (next) { map.show(); askNation(); } else map.hide(to);
+  describe();
+}
+$('nation').onclick = () => {
+  $('note').textContent = '';
+  if (!national) { const from = where.value; choose('nation'); place.where = from; return; }
+  setNation(false); remember(place.where); redraw(); void refresh();
+};
+
 /** Show a place. Scans are fixed for the demo; otherwise the newest are fetched and kept up to date. */
-async function go(next: Place, scans?: string[]) {
+async function go(next: Place, scans?: string[], from?: Spot) {
   const mine = ++id;
   demo = !!scans; shown = null; wanted = ''; farTime = 0;
   origin = centre = { lat: next.lat, lon: next.lon };
   storm.set('near', null); storm.set('far', null);
   $('probe').textContent = 'Point at a storm for its distance and height.';
-  nav.reset(next.lat, next.lon, next.heading); $('title').textContent = next.title;
+  nav.reset(next.lat, next.lon, next.heading);
+  if (from) nav.move(0, -Math.min(40, nav.height / Math.tan(-nav.pitch * RAD))); // step back so the picked place is in the middle of the view
+  place.title = next.title;
   document.body.classList.toggle('demo', demo);
   if (!demo) setMode(false);
+  setNation(false, from);
   describe(); redraw(); status('Finding radar scans…');
-  askFar(true);
+  askFar(demo || Date.now() - farChecked > FAR_EVERY);
   await workerReady;
   if (mine !== id) return;
   if (scans) send(scans, Date.parse(info.time)); else await refresh();
@@ -243,11 +290,13 @@ function send(scans: string[], time: number) {
 
 let checking = false;
 async function refresh() {
-  if (!centre || demo || checking || document.hidden) return;
+  if (document.hidden) return;
+  if (national) { if (Date.now() - farChecked > FAR_EVERY) askNation(); return; }
+  if (!centre || demo || checking) return;
   const mine = id, at = centre;
   checking = true;
   try {
-    if (Date.now() - farChecked > 5 * 60e3) askFar(true);
+    if (Date.now() - farChecked > FAR_EVERY) askFar(true);
     const scans: string[] = [];
     for (const s of near(at.lat, at.lon)) { // the two nearest that are working
       const scan = await latestScan(s.id);
@@ -284,27 +333,31 @@ const group = document.createElement('optgroup'); group.label = 'Radar stations'
 for (const s of STATIONS) group.append(new Option(s.name, s.id));
 where.append(group);
 const showDemo = () => go({ lat: info.lat, lon: info.lon, title: info.title, heading: info.headingDeg }, info.radars);
-function choose(value: string) {
+function remember(value: string) {
   where.value = value;
   try { localStorage.setItem('where', value); } catch { /* private browsing */ }
+}
+function choose(value: string) {
+  remember(value);
   const s = STATIONS.find((x) => x.id === value);
-  if (value === 'demo') void showDemo();
+  if (value === 'nation') setNation(true);
+  else if (value === 'demo') void showDemo();
   else if (s) void go({ lat: s.lat, lon: s.lon, title: s.name, heading: 0 });
   else {
     const mine = ++id;
     status('Finding your location…');
-    const failed = (why: string) => { if (mine === id) { where.value = 'demo'; void showDemo(); $('note').textContent = why; } };
-    if (!isSecureContext || !navigator.geolocation) { failed('Your location needs a secure (https) page. Pick a radar station, or look at the demo.'); return; }
+    const failed = (why: string) => { if (mine === id) { choose('nation'); $('note').textContent = why; } };
+    if (!isSecureContext || !navigator.geolocation) { failed('Your location needs a secure (https) page. Pick a place on the map instead.'); return; }
     navigator.geolocation.getCurrentPosition(({ coords }) => {
       if (mine !== id) return;
       const { latitude: lat, longitude: lon } = coords, covered = near(lat, lon).length > 0;
-      if (!covered) { failed('There is no US weather radar near you. Pick a radar station, or look at the demo.'); return; }
+      if (!covered) { failed('There is no US weather radar near you. Pick a place on the map instead.'); return; }
       void go({ lat, lon, title: 'Your location', heading: 0 });
-    }, () => failed('Your location is not available. Pick a radar station, or look at the demo.'), { timeout: 15e3, maximumAge: 300e3 });
+    }, () => failed('Your location is not available. Pick a place on the map instead.'), { timeout: 15e3, maximumAge: 300e3 });
   }
 }
 where.onchange = () => { $('note').textContent = ''; choose(where.value); };
-let saved = 'here';
-try { saved = localStorage.getItem('where') ?? 'here'; } catch { /* private browsing */ }
+let saved = 'nation';
+try { saved = localStorage.getItem('where') ?? saved; } catch { /* private browsing */ }
 setMode(false);
-choose(saved === 'demo' || STATIONS.some((s) => s.id === saved) ? saved : 'here');
+choose(saved === 'demo' || saved === 'here' || STATIONS.some((s) => s.id === saved) ? saved : 'nation');
