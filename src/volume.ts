@@ -5,8 +5,10 @@ import { MASK, RINGS, type Ground } from './ground';
 
 /** The grid as byte pairs, ready for a 3D texture: (dBZ - LOW) / SPAN * 255, then how much of it the radar saw. */
 export interface Packed extends Omit<Grid, 'data' | 'seen'> { data: Uint8Array<ArrayBuffer> }
+/** Which way storms are going, km/s, and the moment (ms) their grid shows. */
+export interface Track { east: number; north: number; time: number }
 /** A grid and the point on Earth it is centred on. */
-export interface Layer { lat: number; lon: number; grid: Packed }
+export interface Layer { lat: number; lon: number; grid: Packed; track?: Track }
 /** `near` is fine detail around one spot; `far` is coarser and reaches the horizon. */
 export interface Layers { near: Layer | null; far: Layer | null }
 /** Height is above the ground, and the ground is above sea level; both km. */
@@ -77,11 +79,20 @@ export function frame(centre: { lat: number; lon: number }, eye: { lat: number; 
   return [e, n, (e1 - e) / d, (n1 - n) / d];
 }
 
+/** Storms keep moving between scans, but not for ever if scans stop coming. */
+const DRIFT_MS = 10 * 60e3;
+/** The eye in a layer's coordinates once its storms have moved along to `now`. */
+export function drifted(l: Layer, eye: { lat: number; lon: number }, now: number): [number, number, number, number] {
+  const f = frame(l, eye);
+  if (l.track) { const s = Math.max(0, Math.min(DRIFT_MS, now - l.track.time)) / 1000; f[0] -= l.track.east * s; f[1] -= l.track.north * s; }
+  return f;
+}
+
 /** Follow a line of sight (east, up, north) from the eye: where it first meets rain, and the strongest rain on it. */
-export function march(layers: Layers, eye: Eye, dir: [number, number, number], min: number) {
+export function march(layers: Layers, eye: Eye, dir: [number, number, number], min: number, now = Date.now()) {
   let first: { km: number; altKm: number; seen: number } | null = null, max = -Infinity;
   const flat = Math.hypot(dir[0], dir[2]);
-  const [near, far] = [layers.near, layers.far].map((l) => l && { g: l.grid, f: frame(l, eye) });
+  const [near, far] = [layers.near, layers.far].map((l) => l && { g: l.grid, f: drifted(l, eye, now) });
   const read = ({ g, f }: NonNullable<typeof near>, e: number, n: number, alt: number) => {
     const px = f[0] + e * f[3] + n * f[2], py = f[1] - e * f[2] + n * f[3];
     const x = (px - g.x0) / g.dx, y = (py - g.y0) / g.dx, z = (alt - g.z0) / g.dz;
@@ -376,7 +387,7 @@ export class StormView {
   update(camera: THREE.PerspectiveCamera, eye: Eye, view: View) {
     const u = this.uniforms;
     u.unproject.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
-    for (const which of ['near', 'far'] as const) { const l = this.layers[which]; if (l) u[which].value.frame.set(...frame(l, eye)); }
+    for (const which of ['near', 'far'] as const) { const l = this.layers[which]; if (l) u[which].value.frame.set(...drifted(l, eye, Date.now())); }
     u.lines.value.set(...frame(view.origin, eye));
     u.height.value = eye.height; u.ground.value = eye.ground; u.minDbz.value = view.minDbz; u.strength.value = view.strength;
     u.pixel.value = view.pixel; u.size.value.set(...view.size); u.scale.value = view.scale;

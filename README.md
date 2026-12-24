@@ -7,7 +7,7 @@ It opens on a national map of the strongest rain at any height. Click a place to
 
 Near you, detail comes from the two closest radars, read piece by piece as the dish turns, so it is often
 only a minute or two old. Farther out, to about 250 miles, storms come from NOAA's national 3D mosaic (MRMS),
-thinned to 2 km cells. Both reload as you fly. Your location stays on your device, though the stations it
+thinned to 2 km cells. Both reload as you fly. Between scans, storms drift on at the speed measured from the last ones. Your location stays on your device, though the stations it
 fetches do reveal roughly where you are to NOAA's public archives and to OpenFreeMap, which serves the ground map.
 
 ## Run it

@@ -50,6 +50,14 @@ const redraw = () => { if (!queued) { queued = true; requestAnimationFrame(draw)
 let pace = 1, drawnAt = 0, sized = '';
 /** Sharpness when still: as high as this device can draw in about a quarter of a second, so stopping never freezes. */
 let still = Math.min(devicePixelRatio, 1.5);
+/** Roughly how long a sharp frame takes, ms. */
+let sharpMs = 250;
+/** Between scans storms drift on, slowly enough that a few frames a second do; a slow device gets one, to stay cool. */
+let drift = 0;
+function keepDrifting() {
+  clearTimeout(drift);
+  if (!national && shown && (shown.motion.east || shown.motion.north)) drift = window.setTimeout(redraw, Math.max(200, Math.min(1000, 5 * sharpMs)));
+}
 function draw() {
   const now = performance.now(), took = now - drawnAt;
   drawnAt = now;
@@ -58,6 +66,7 @@ function draw() {
     still = Math.max(1, Math.min(devicePixelRatio, 2, 0.9 * still + 0.1 * pace * Math.sqrt(250 / took)));
     pace = Math.max(0.5, Math.min(1, pace * (took > 40 ? 0.93 : took < 24 ? 1.03 : 1)));
   }
+  if (live && took < 250) sharpMs = took * (still / pace) ** 2;
   queued = false;
   const w = stage.clientWidth, h = stage.clientHeight;
   const ratio = live ? Math.round(pace * 8) / 8 : still; // coarser while moving, sharp when still
@@ -78,6 +87,7 @@ function draw() {
   storm.update(camera, eye(), { origin, strength, minDbz, real: filming, pixel: (camera.fov * RAD) / (h * ratio), size: [w * ratio, h * ratio], scale: ratio });
   renderer.render(scene, camera);
   drawMarks(w, h, fine);
+  keepDrifting();
   $('altitude-out').textContent = nav.grounded ? 'Ground' : `${(+(nav.height * FT).toPrecision(2)).toLocaleString()} ft`;
   altitude.value = String(nav.level);
   $('needle').style.transform = `rotate(${-nav.heading}deg)`;
@@ -180,7 +190,7 @@ worker.onmessage = ({ data }: MessageEvent<Reply>) => {
   if (data.id !== id) return;
   if ('error' in data) { wanted = ''; status(`Radar failed: ${data.error}`); return; }
   if (!national) status('');
-  storm.set('near', { lat: data.lat, lon: data.lon, grid: data.volume });
+  storm.set('near', { lat: data.lat, lon: data.lon, grid: data.volume, track: { ...data.motion, time: data.time } });
   shown = { scanned: data.scanned, rain: data.rain, motion: data.motion };
   describe(); redraw(); askFar(false);
 };
@@ -189,7 +199,7 @@ const farWorker = new Worker(new URL('./far.worker.ts', import.meta.url), { type
 farWorker.onerror = (e) => status(`Distant storms failed: ${e.message}`);
 farWorker.onmessage = ({ data }: MessageEvent<FarReply>) => {
   if (data.id !== id) return;
-  storm.set('far', data.grid && { lat: data.lat, lon: data.lon, grid: data.grid });
+  storm.set('far', data.grid && { lat: data.lat, lon: data.lon, grid: data.grid, track: data.track });
   farTime = data.grid ? data.time : 0;
   describe(); redraw();
 };

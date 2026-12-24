@@ -87,6 +87,14 @@ describe('grid', () => {
     expect(hit.max).toBeGreaterThan(55);
     expect(march(here, eye, [-0.8, 0.02, -0.6], 20)).toBeNull();
   });
+  it('lets storms drift on between scans, but not for ever', () => {
+    const v = pack(buildGrid([vol], 40, -83, 0, { east: 0.02, north: 0 }, 60, 1, 1, 8)), track = { east: 0.02, north: 0, time: 0 };
+    const here = { near: { lat: 40, lon: -83, grid: v, track }, far: null }, eye = { lat: 40, lon: -83, height: 0.002, ground: 0 };
+    const toward = (east: number, secs: number) => { const d = Math.hypot(east, 30); return march(here, eye, [east / d, 0.02, 30 / d], 20, secs * 1000)!; };
+    expect(Math.abs(toward(50, 500).km - (Math.hypot(50, 30) - 12))).toBeLessThan(3); // 40 km east at first, 10 km more by now
+    expect(toward(50, 500).max).toBeGreaterThan(55);
+    expect(toward(52, 1e6).max).toBeCloseTo(toward(52, 600).max, 5);
+  });
   it('trusts the beam, not the ground far below it', () => {
     const g = buildGrid([vol], 40, -83, 0, { east: 0, north: 0 }, 100, 5, 0.5, 8);
     const at = (km: number, z: number) => g.seen[((z / g.dz) * g.ny + (g.ny - 1) / 2) * g.nx + (km - g.x0) / g.dx];
