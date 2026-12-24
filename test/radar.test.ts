@@ -3,7 +3,8 @@ import { beamTo, fromLocal, toLocal, toView } from '../src/geo';
 import { busyBlocks, frame, march, pack } from '../src/volume';
 import { HEIGHTS, cropMosaic, stampOf, timeOf, unfilter } from '../src/mosaic';
 import { MAP_H, MAP_W, byteDbz, flatten, projection } from '../src/nation';
-import { evenOut, tilesAround } from '../src/ground';
+import { cutToTile, evenOut, joinedUp, tilesAround } from '../src/ground';
+import { zoomFor } from '../src/sheet';
 import { near } from '../src/stations';
 import { choose, useful, type Cut } from '../src/live';
 import { coverFov } from '../src/camera';
@@ -31,6 +32,19 @@ describe('ground map', () => {
   it('covers the square around a point', () => {
     expect(tilesAround(31.2, -81.7, 1, 9)).toEqual([[139, 209]]);
     expect(tilesAround(31.2, -81.7, 60, 9)).toHaveLength(9);
+  });
+  it('cuts lines exactly at the edges of their tile', () => {
+    const at = (...p: [number, number][]) => p.map(([x, y]) => ({ x, y }));
+    expect(cutToTile(at([-5, 5], [15, 5], [15, 20], [5, 20], [5, 5]), 10)).toEqual([[[0, 5], [10, 5]], [[5, 10], [5, 5]]]);
+    expect(cutToTile(at([1, 1], [2, 2], [3, 1]), 10)).toEqual([[[1, 1], [2, 2], [3, 1]]]);
+    expect(cutToTile(at([-3, 1], [-1, 9]), 10)).toEqual([]);
+  });
+  it('drops bits of road that connect to nothing', () => {
+    const long: [number, number][][] = [[[100, 100], [400, 100]], [[400, 100], [700, 100]]], atEdge: [number, number][] = [[0, 500], [30, 500]];
+    expect(joinedUp([...long, [[100, 800], [130, 800]], atEdge], 1000)).toEqual([...long, atEdge]);
+  });
+  it('loads finer national map tiles as you zoom in', () => {
+    expect([0.156, 0.5, 2, 6].map(zoomFor)).toEqual([3, 4, 6, 8]);
   });
   it('keeps the ends of a line, drops crowded points and fills long gaps', () => {
     expect(evenOut([[0, 0], [0.01, 0], [0.02, 0], [9, 0]], 0.1, 3)).toEqual([[0, 0], [3, 0], [6, 0], [9, 0]]);

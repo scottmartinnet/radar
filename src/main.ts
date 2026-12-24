@@ -11,7 +11,7 @@ import { COMPOSITE, HEIGHTS, latestComposite, latestStamp, layerUrl, product, ti
 import { Nav } from './nav';
 import type { Hold, Job, Reply } from './near.worker';
 import { Orientation } from './orientation';
-import type { Ground } from './ground';
+import type { Ground, Place } from './ground';
 import { run } from './pool';
 import { azAltFromDir, rotate, toThree } from './quat';
 import { CURVE, StormView, frame, march, rampCss, type Eye } from './volume';
@@ -240,6 +240,7 @@ const map = new NationMap($<HTMLCanvasElement>('map'), (at, covered) => {
   void go(at, station ? `Near ${station.name}` : 'Chosen place');
 });
 const FAR_EVERY = 5 * 60e3, MAP_EVERY = 2 * 60e3;
+const HOME = 'Your location';
 let title = '';
 async function askNation() {
   mapChecked = Date.now();
@@ -284,7 +285,7 @@ async function go(at: Spot, name: string, land = false) {
   if (!groundAsked || apart(groundAsked, at) > 25) void askGround(at);
   title = name;
   setNation(false, at);
-  describe(); redraw(); status('Finding radar scans…');
+  rename(); describe(); redraw(); status('Finding radar scans…');
   askFar(Date.now() - farChecked > FAR_EVERY);
   await refresh();
 }
@@ -352,6 +353,15 @@ setInterval(() => { describe(); void refresh(); }, 30e3);
 document.addEventListener('visibilitychange', () => { describe(); void refresh(); });
 
 let ground: Ground | null = null, groundAsked: Spot | null = null;
+/** Name the place you picked after the nearest real town, or failing that anything near. */
+function rename() {
+  if (!ground || title === HOME) return;
+  const [e, n] = toLocal(ground.lat, ground.lon, origin.lat, origin.lon), far = (p: Place) => Math.hypot(p.east - e, p.north - n);
+  const by = (most: number, km: number) => ground!.places.filter((p) => p.rank < most && far(p) < km).sort((a, b) => far(a) - far(b))[0];
+  const town = by(40, 25) ?? by(99, 40);
+  if (town) title = `Near ${town.name}`;
+  describe();
+}
 /** The map on the ground around you. */
 async function askGround({ lat, lon }: Spot) {
   const at = groundAsked = { lat, lon };
@@ -359,6 +369,7 @@ async function askGround({ lat, lon }: Spot) {
     const map = await run('ground', at);
     if (at !== groundAsked) return; // you moved on
     storm.setMap(ground = map); redraw();
+    rename();
   } catch (e) {
     if (at !== groundAsked) return;
     groundAsked = null;
@@ -390,7 +401,7 @@ async function goHome() {
     if (mine !== id) return;
     if (!near(lat, lon).length) throw new Error('There is no US weather radar near you. Pick a place on the map instead.');
     home = { lat, lon };
-    void go(home, 'Your location', handheld);
+    void go(home, HOME, handheld);
   } catch (e) {
     if (mine === id) notice(message(e));
   }
