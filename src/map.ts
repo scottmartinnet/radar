@@ -19,6 +19,7 @@ const CITIES: [string, number, number][] = [
   ['Little Rock', 34.75, -92.29], ['Spokane', 47.66, -117.43], ['Des Moines', 41.59, -93.62], ['Jackson', 32.3, -90.18], ['Sioux Falls', 43.55, -96.73],
   ['Portland', 43.66, -70.26], ['Amarillo', 35.22, -101.83], ['Fargo', 46.88, -96.79], ['Billings', 45.78, -108.5], ['Rapid City', 44.08, -103.23], ['Bismarck', 46.81, -100.78],
 ];
+const LAND = [44, 54, 58];
 const OUTSIDE = new Set(['02', '15', '60', '66', '69', '72', '78']); // Alaska, Hawaii and the territories
 
 export interface Spot { lat: number; lon: number }
@@ -94,10 +95,10 @@ export class NationMap {
     if (!this.rain) return;
     const g = this.picture.getContext('2d')!, img = g.createImageData(MAP_W, MAP_H), px = new Uint32Array(img.data.buffer), strip = rampStrip();
     const table = new Uint32Array(256), bytes = new Uint8Array(table.buffer);
-    bytes.set([44, 54, 58, 255], 4); // covered, but dry
+    bytes.set([...LAND, 255]); // out of radar range looks the same as dry
     for (let b = 1; b < 256; b++) {
       const d = byteDbz(b), c = strip.colour(d), a = Math.max(0, Math.min(1, (d - this.minDbz + 1) / 2));
-      for (let q = 0; q < 3; q++) bytes[b * 4 + q] = Math.round(bytes[4 + q] * (1 - a) + c[q] * a);
+      for (let q = 0; q < 3; q++) bytes[b * 4 + q] = Math.round(LAND[q] * (1 - a) + c[q] * a);
       bytes[b * 4 + 3] = 255;
     }
     for (let i = 0; i < px.length; i++) px[i] = table[this.rain[i]];
@@ -110,7 +111,7 @@ export class NationMap {
     if (el.hidden || !w) return;
     if (el.width !== Math.round(w * ratio) || el.height !== Math.round(h * ratio)) { el.width = Math.round(w * ratio); el.height = Math.round(h * ratio); }
     const g = el.getContext('2d')!;
-    g.setTransform(ratio, 0, 0, ratio, 0, 0); g.fillStyle = '#1a2126'; g.fillRect(0, 0, w, h);
+    g.setTransform(ratio, 0, 0, ratio, 0, 0); g.fillStyle = `rgb(${LAND})`; g.fillRect(0, 0, w, h);
     g.save(); g.translate(view.x, view.y); g.scale(view.k, view.k);
     g.imageSmoothingQuality = 'high';
     if (this.rain) g.drawImage(this.picture, 0, 0);
