@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Grid } from './grid';
 import { fromLocal, toLocal } from './geo';
+import { MASK, RINGS, type Ground } from './ground';
 
 /** The grid as byte pairs, ready for a 3D texture: (dBZ - LOW) / SPAN * 255, then how much of it the radar saw. */
 export interface Packed extends Omit<Grid, 'data' | 'seen'> { data: Uint8Array<ArrayBuffer> }
@@ -119,10 +120,12 @@ precision highp sampler3D;
 struct Box { vec3 low, cell, count, block, blocks; vec4 frame; bool on; };
 uniform Box near, far;
 uniform sampler3D nearRain, farRain, nearBusy, farBusy;
-uniform sampler2D nearShade, farShade, ramp;
+uniform sampler2D nearShade, farShade, ramp, nearWater, farWater;
 uniform mat4 unproject;
 uniform vec3 sun;
 uniform vec4 lines; // the eye in the frame of the ground's grid lines
+uniform vec4 land; // the eye in the frame of the map
+uniform bool mapped; // the map has loaded
 uniform bool real; // drawn over the camera's picture instead of our own sky and ground
 uniform float height, ground, minDbz, strength, pixel, haze;
 in vec2 ndc;
@@ -178,6 +181,14 @@ float grid(vec2 p, float every, vec2 width) {
   return 1.0 - smoothstep(0.5, 1.5, min(d.x, d.y));
 }
 float shadow(Box b, sampler2D s, vec2 flat2) { return texture(s, ((place(b.frame, flat2) - b.low.xy) / b.cell.xy + 0.5) / b.count.xy).r; }
+// 1 on water, with a crisp shore however close you are.
+float wet(vec2 flat2) {
+  vec2 q = place(land, flat2), a = q / ${2 * RINGS[0].reach}.0 + 0.5, b = q / ${2 * RINGS[1].reach}.0 + 0.5;
+  float n = texture(nearWater, a).r, f = texture(farWater, b).r, sn = max(length(fwidth(a)) * ${MASK}.0, 0.02), sf = max(length(fwidth(b)) * ${MASK}.0, 0.02);
+  n = mix(smoothstep(0.5 - sn * 0.5, 0.5 + sn * 0.5, n), n, min(sn, 1.0)); f = mix(smoothstep(0.5 - sf * 0.5, 0.5 + sf * 0.5, f), f, min(sf, 1.0));
+  float d = length(q);
+  return mapped ? mix(n, f, smoothstep(${RINGS[0].reach - 4}.0, ${RINGS[0].reach}.0, d)) * (1.0 - smoothstep(${RINGS[1].reach - 40}.0, ${RINGS[1].reach}.0, d)) : 0.0;
+}
 vec3 floorColour(vec3 dir, float t) {
   vec2 flat2 = vec2(dir.x, -dir.z) * t, p = place(lines, flat2);
   // Ground covered by one pixel: stretched along the line of sight, narrow across it.
@@ -185,8 +196,8 @@ vec3 floorColour(vec3 dir, float t) {
   vec2 width = t * pixel * (along / max(-dir.y, 0.02) + along.yx);
   float w = detail(vec3(flat2.x, 0.0, -flat2.y));
   float dark = mix(far.on ? shadow(far, farShade, flat2) : 0.0, w > 0.0 ? shadow(near, nearShade, flat2) : 0.0, w);
-  vec3 c = vec3(0.235, 0.275, 0.25) * (1.0 - 0.5 * dark); // rain darkens the ground below it
-  c = mix(c, vec3(0.75, 0.82, 0.8), 0.13 * grid(p, 1.609344, width) * exp(-t / 14.0) + 0.3 * grid(p, 16.09344, width) * exp(-t / 90.0));
+  vec3 c = mix(vec3(0.235, 0.275, 0.25), vec3(0.15, 0.23, 0.32), wet(flat2)) * (1.0 - 0.5 * dark); // rain darkens the ground below it
+  c = mix(c, vec3(0.75, 0.82, 0.8), (mapped ? 0.0 : 0.13) * grid(p, 1.609344, width) * exp(-t / 14.0) + (mapped ? 0.12 : 0.3) * grid(p, 16.09344, width) * exp(-t / 90.0));
   float pin = length(p) / max(0.12, 5.0 * t * pixel);
   c = mix(c, vec3(1.0), (1.0 - smoothstep(0.8, 1.0, pin)) * smoothstep(0.1, 0.4, height)); // gone once you stand on it
   return mix(HORIZON, c, exp(-t / haze));
@@ -195,9 +206,14 @@ vec3 floorColour(vec3 dir, float t) {
 void main() {
   vec4 h = unproject * vec4(ndc, 0.5, 1.0);
   vec3 dir = normalize(h.xyz / h.w);
-  float lid = ${TOP}.0 - ground;
-  vec2 under = reach(dir, 0.0), top = reach(dir, lid);
+  vec2 under = reach(dir, 0.0); // the ground
   float hit = under.x <= under.y && under.x > 0.0 ? under.x : 1e6;
+#ifdef BACKDROP
+  vec3 below = floorColour(dir, min(hit, 1e4)); // worked out for sky too, so that shores next to it stay smooth
+  outColor = vec4(hit < 1e5 ? below : mix(HORIZON, ZENITH, 1.0 - exp(-max(dir.y + 2.0 * sqrt(height * BEND), 0.0) * 4.0)), 1.0);
+#else
+  float lid = ${TOP}.0 - ground;
+  vec2 top = reach(dir, lid);
   vec2 span = height < lid ? vec2(0.0, top.y) : (top.x <= top.y && top.x > 0.0 ? top : vec2(1.0, 0.0));
   span.y = min(min(span.y, hit), min(${REACH}.0, 3.5 * haze)); // beyond that, haze hides all but 3%
   // A different start for each pixel turns step banding into fine grain.
@@ -235,17 +251,62 @@ void main() {
   }
   // Outlines belong against the sky. Inside or in front of heavier rain they only clutter it.
   float bare = clear * clear;
-  vec4 storm = vec4(sum + edge * bare, 1.0 - clear * (1.0 - (1.0 - open) * bare)) * strength;
-  if (real) { outColor = storm; return; }
-  vec3 behind = hit < 1e5 ? floorColour(dir, hit) : mix(HORIZON, ZENITH, 1.0 - exp(-max(dir.y + 2.0 * sqrt(height * BEND), 0.0) * 4.0));
-  outColor = vec4(storm.rgb + (1.0 - storm.a) * behind, 1.0);
+  outColor = vec4(sum + edge * bare, 1.0 - clear * (1.0 - (1.0 - open) * bare)) * strength;
+#endif
 }`;
 
-export interface View { strength: number; minDbz: number; pixel: number; real: boolean; origin: { lat: number; lon: number } }
+// Roads and borders: strips of constant width on screen that lie on the curved ground.
+const lineVertex = /* glsl */ `
+in vec4 ends;
+in float kind;
+uniform vec4 land;
+uniform vec2 size;
+uniform float height, scale;
+out float away, side, half_;
+flat out vec4 tint;
+vec3 seat(vec2 q) {
+  q -= land.xy;
+  vec2 p = vec2(q.x * land.w - q.y * land.z, q.y * land.w + q.x * land.z);
+  return (viewMatrix * vec4(p.x, -height - dot(p, p) * ${CURVE.toExponential(6)}, -p.y, 1.0)).xyz;
+}
+void main() {
+  const float NEAREST = 0.001;
+  vec3 a = seat(ends.xy), b = seat(ends.zw);
+  if (a.z > -NEAREST && b.z > -NEAREST) { gl_Position = vec4(2.0, 2.0, 0.0, 1.0); return; }
+  if (a.z > -NEAREST) a = mix(b, a, (-NEAREST - b.z) / (a.z - b.z));
+  if (b.z > -NEAREST) b = mix(a, b, (-NEAREST - a.z) / (b.z - a.z));
+  vec4 ca = projectionMatrix * vec4(a, 1.0), cb = projectionMatrix * vec4(b, 1.0), c = position.x < 0.5 ? ca : cb;
+  vec2 along = (cb.xy / cb.w - ca.xy / ca.w) * size;
+  along = length(along) > 1e-4 ? normalize(along) : vec2(1.0, 0.0);
+  tint = kind < 0.5 ? vec4(0.93, 0.95, 0.97, 0.6) : kind < 1.5 ? vec4(0.90, 0.80, 0.58, 0.5) : vec4(0.80, 0.80, 0.74, 0.24);
+  half_ = scale * (kind < 1.5 ? 0.7 : 0.5);
+  side = position.y * (half_ + 1.0);
+  away = length(position.x < 0.5 ? a : b);
+  gl_Position = vec4(c.xy + vec2(-along.y, along.x) * side * 2.0 / size * c.w, 0.0, c.w);
+}`;
+const lineFragment = /* glsl */ `
+precision highp float;
+uniform float height, haze;
+in float away, side, half_;
+flat in vec4 tint;
+out vec4 outColor;
+void main() {
+  if (away * away * ${CURVE.toExponential(6)} > height) discard; // past the horizon
+  // Seen edge-on, lines would pile up along the horizon.
+  float a = tint.a * exp(-away / haze) * min(1.0, 25.0 * height / away) * clamp(half_ + 0.5 - abs(side), 0.0, 1.0);
+  outColor = vec4(tint.rgb * a, a);
+}`;
+const OVER = { depthTest: false, depthWrite: false, transparent: true, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor } as const;
+
+/** `size` is the picture's, in pixels, and `scale` how many of them make one of the page's. */
+export interface View { strength: number; minDbz: number; pixel: number; size: [number, number]; scale: number; real: boolean; origin: { lat: number; lon: number } }
 
 /** Draws the storms, ground and sky over the whole screen. */
 export class StormView {
-  readonly mesh: THREE.Mesh;
+  readonly group = new THREE.Group();
+  private backdrop: THREE.Mesh;
+  private lines: THREE.Mesh<THREE.InstancedBufferGeometry>;
+  private map: Ground | null = null;
   readonly layers: Layers = { near: null, far: null };
   private box = () => ({ low: new THREE.Vector3(), cell: new THREE.Vector3(1, 1, 1), count: new THREE.Vector3(1, 1, 1), block: new THREE.Vector3(1, 1, 1), blocks: new THREE.Vector3(1, 1, 1), frame: new THREE.Vector4(), on: false });
   private uniforms = {
@@ -256,17 +317,35 @@ export class StormView {
     ramp: { value: rampTexture() }, unproject: { value: new THREE.Matrix4() }, sun: { value: new THREE.Vector3(-0.75, 0.6, 0.1).normalize() },
     lines: { value: new THREE.Vector4() }, height: { value: 0 }, ground: { value: 0 }, minDbz: { value: 20 }, strength: { value: 1 },
     pixel: { value: 0.001 }, haze: { value: 85 }, real: { value: false },
+    land: { value: new THREE.Vector4() }, mapped: { value: false }, size: { value: new THREE.Vector2(1, 1) }, scale: { value: 1 },
+    nearWater: { value: new THREE.DataTexture(new Uint8Array(4), 1, 1) }, farWater: { value: new THREE.DataTexture(new Uint8Array(4), 1, 1) },
   };
 
   constructor() {
     for (const t of [this.uniforms.nearRain.value, this.uniforms.farRain.value]) setUp(t);
-    const material = new THREE.ShaderMaterial({
-      glslVersion: THREE.GLSL3, uniforms: this.uniforms, vertexShader, fragmentShader, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
-    });
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
-    this.mesh = new THREE.Mesh(geometry, material);
-    this.mesh.frustumCulled = false;
+    const full = new THREE.BufferGeometry();
+    full.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+    const shared = { glslVersion: THREE.GLSL3, uniforms: this.uniforms } as const;
+    this.backdrop = new THREE.Mesh(full, new THREE.ShaderMaterial({
+      ...shared, vertexShader, fragmentShader, defines: { BACKDROP: 1 }, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
+    }));
+    this.lines = new THREE.Mesh(strips(new Float32Array(0)), new THREE.ShaderMaterial({ ...shared, ...OVER, vertexShader: lineVertex, fragmentShader: lineFragment, side: THREE.DoubleSide }));
+    const rain = new THREE.Mesh(full, new THREE.ShaderMaterial({ ...shared, ...OVER, vertexShader, fragmentShader }));
+    for (const [i, m] of [this.backdrop, this.lines, rain].entries()) { m.frustumCulled = false; m.renderOrder = i; this.group.add(m); }
+  }
+
+  /** The map on the ground, or none. */
+  setMap(map: Ground | null) {
+    this.map = map;
+    this.uniforms.mapped.value = !!map;
+    if (!map) return;
+    this.lines.geometry.dispose();
+    this.lines.geometry = strips(map.lines);
+    for (const [i, name] of (['nearWater', 'farWater'] as const).entries()) {
+      const t = new THREE.DataTexture(map.water[i], MASK, MASK, THREE.RedFormat);
+      t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
+      this.uniforms[name].value.dispose(); this.uniforms[name].value = t;
+    }
   }
 
   set(which: 'near' | 'far', layer: Layer | null) {
@@ -300,12 +379,23 @@ export class StormView {
     for (const which of ['near', 'far'] as const) { const l = this.layers[which]; if (l) u[which].value.frame.set(...frame(l, eye)); }
     u.lines.value.set(...frame(view.origin, eye));
     u.height.value = eye.height; u.ground.value = eye.ground; u.minDbz.value = view.minDbz; u.strength.value = view.strength;
-    u.pixel.value = view.pixel;
+    u.pixel.value = view.pixel; u.size.value.set(...view.size); u.scale.value = view.scale;
+    if (this.map) u.land.value.set(...frame(this.map, eye));
+    this.backdrop.visible = !view.real; this.lines.visible = !view.real && !!this.map;
     u.real.value = view.real;
     u.haze.value = view.real ? 170 : 85 + 4.5 * eye.height; // the air is thinner up high; a real storm needs to show from afar
   }
 }
 
+/** One four-cornered strip for each piece of line. */
+function strips(lines: Float32Array<ArrayBuffer>) {
+  const g = new THREE.InstancedBufferGeometry(), all = new THREE.InstancedInterleavedBuffer(lines, 5);
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 0, 1, 0, 1, 1, 0]), 3));
+  g.setIndex([0, 1, 2, 2, 1, 3]);
+  g.setAttribute('ends', new THREE.InterleavedBufferAttribute(all, 4, 0)); g.setAttribute('kind', new THREE.InterleavedBufferAttribute(all, 1, 4));
+  g.instanceCount = lines.length / 5;
+  return g;
+}
 function setUp(t: THREE.Data3DTexture) {
   t.format = THREE.RGFormat; t.minFilter = t.magFilter = THREE.LinearFilter; t.unpackAlignment = 1; t.needsUpdate = true;
   return t;
@@ -319,4 +409,8 @@ export function rampStrip() {
   const px = g.getImageData(0, 0, 256, 1).data;
   return { strip, colour: (dbz: number) => { const i = Math.round(Math.max(0, Math.min(1, (dbz - a) / (b - a))) * 255) * 4; return [px[i], px[i + 1], px[i + 2]]; } };
 }
-const rampTexture = () => new THREE.CanvasTexture(rampStrip().strip);
+function rampTexture() {
+  const t = new THREE.CanvasTexture(rampStrip().strip);
+  t.minFilter = THREE.LinearFilter; t.generateMipmaps = false; // blurred copies would tint pixels whose neighbours stop elsewhere along the ray
+  return t;
+}

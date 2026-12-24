@@ -11,9 +11,10 @@ import { COMPOSITE, HEIGHTS, latestComposite, latestStamp, layerUrl, product, ti
 import { Nav } from './nav';
 import type { Hold, Job, Reply } from './near.worker';
 import { Orientation } from './orientation';
+import type { Ground } from './ground';
 import { run } from './pool';
 import { azAltFromDir, rotate, toThree } from './quat';
-import { CURVE, StormView, march, rampCss, type Eye } from './volume';
+import { CURVE, StormView, frame, march, rampCss, type Eye } from './volume';
 import { groundAt, near } from './stations';
 
 const MI = 0.621371, FT = 3280.84;
@@ -25,7 +26,7 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 400);
 camera.rotation.order = 'YXZ';
 const storm = new StormView();
-scene.add(storm.mesh);
+scene.add(storm.group);
 let national = false;
 const nav = new Nav(39.8, -98.6, 0);
 /** Vertical field of view when flying; wider on tall phone screens so storms still fit across. */
@@ -74,7 +75,7 @@ function draw() {
     camera.quaternion.set(...toThree(held));
   } else camera.rotation.set(nav.pitch * RAD, -nav.heading * RAD, 0);
   camera.updateProjectionMatrix(); camera.updateMatrixWorld();
-  storm.update(camera, eye(), { origin, strength, minDbz, real: filming, pixel: (camera.fov * RAD) / (h * ratio) });
+  storm.update(camera, eye(), { origin, strength, minDbz, real: filming, pixel: (camera.fov * RAD) / (h * ratio), size: [w * ratio, h * ratio], scale: ratio });
   renderer.render(scene, camera);
   drawMarks(w, h, fine);
   $('altitude-out').textContent = nav.grounded ? 'Ground' : `${(+(nav.height * FT).toPrecision(2)).toLocaleString()} ft`;
@@ -106,6 +107,30 @@ function drawMarks(w: number, h: number, ratio: number) {
     }
   }
   g.stroke();
+  if (ground && !nav.grounded) drawNames(g, w, h, ground);
+}
+
+/** Names of towns on the ground, the biggest first, as many as fit without crowding. */
+function drawNames(g: CanvasRenderingContext2D, w: number, h: number, map: Ground) {
+  const [x, y, sin, cos] = frame(map, nav), taken: [number, number, number][] = [], sight = Math.min(130, Math.sqrt(nav.height / CURVE)), v = new THREE.Vector3();
+  g.font = '12px system-ui';
+  for (const p of map.places) {
+    const dx = p.east - x, dy = p.north - y, away = Math.hypot(dx, dy);
+    if (away > (p.rank < 40 ? sight : 20)) continue; // villages only close by
+    const below = nav.height / away + away * CURVE - 2 * Math.sqrt(nav.height * CURVE);
+    if (below < 45 * ((camera.fov * RAD) / h)) continue; // the compass bearings are there
+    v.set(dx * cos - dy * sin, -nav.height - away * away * CURVE, -(dy * cos + dx * sin));
+    if (v.clone().applyMatrix4(camera.matrixWorldInverse).z > -0.05) continue;
+    v.project(camera);
+    const px = ((v.x + 1) / 2) * w, py = ((1 - v.y) / 2) * h, half = g.measureText(p.name).width / 2;
+    if (px < -half || px > w + half || py < 0 || py > h || taken.some(([a, b, c]) => Math.abs(a - px) < c + half + 28 && Math.abs(b - py) < 34)) continue;
+    taken.push([px, py, half]);
+    g.globalAlpha = 0.5 + 0.35 * (1 - away / sight);
+    g.beginPath(); g.arc(px, py, 1.8, 0, 7); g.fill();
+    g.fillText(p.name, px, py - 7);
+    if (taken.length >= 14) break;
+  }
+  g.globalAlpha = 1;
 }
 
 const moving = attachGestures(canvas, nav, {
@@ -255,6 +280,8 @@ async function go(at: Spot, name: string, land = false) {
   storm.set('near', null); storm.set('far', null);
   nav.visit(at.lat, at.lon);
   if (land) nav.setLevel(0);
+  if (ground && apart(ground, nav) > 300) storm.setMap(ground = null);
+  if (!groundAsked || apart(groundAsked, at) > 25) void askGround(at);
   title = name;
   setNation(false, at);
   describe(); redraw(); status('Finding radar scans…');
@@ -324,12 +351,28 @@ async function refresh() {
 setInterval(() => { describe(); void refresh(); }, 30e3);
 document.addEventListener('visibilitychange', () => { describe(); void refresh(); });
 
+let ground: Ground | null = null, groundAsked: Spot | null = null;
+/** The map on the ground around you. */
+async function askGround({ lat, lon }: Spot) {
+  const at = groundAsked = { lat, lon };
+  try {
+    const map = await run('ground', at);
+    if (at !== groundAsked) return; // you moved on
+    storm.setMap(ground = map); redraw();
+  } catch (e) {
+    if (at !== groundAsked) return;
+    groundAsked = null;
+    console.warn(e); // storms still show without it, and moving tries again
+  }
+}
+
 let settle = 0;
 /** Keep the radar data around you as you fly. */
 function moved() {
   if (farAsked && apart(farAsked, nav) > 100) askFar(false);
   clearTimeout(settle);
   settle = window.setTimeout(() => {
+    if (centre && (!groundAsked || apart(groundAsked, nav) > 45)) void askGround(nav);
     if (!centre || apart(centre, nav) < 45) return;
     centre = { lat: nav.lat, lon: nav.lon };
     void refresh();
