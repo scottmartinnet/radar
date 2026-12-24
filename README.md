@@ -15,7 +15,8 @@ fetches do reveal roughly where you are to NOAA's public archives.
     npm install
     npm run dev
 
-`npm test` runs the tests. Browsers only share your location with https pages or localhost.
+`npm test` runs the tests. Phones share location, motion and the camera only with https pages, so to try it on one,
+run `npm run phone` and open the https address it prints. The certificate is home-made, so accept the warning.
 
 ## Credits
 

@@ -5,6 +5,8 @@ import { HEIGHTS, cropMosaic, stampOf, timeOf, unfilter } from '../src/mosaic';
 import { MAP_H, MAP_W, byteDbz, flatten, projection } from '../src/nation';
 import { near } from '../src/stations';
 import { choose, useful, type Cut } from '../src/live';
+import { coverFov } from '../src/camera';
+import { axisAngle, fromDeviceEuler, mul, rotate, toThree } from '../src/quat';
 import { Nav, heightAt, sliderAt } from '../src/nav';
 import { EMPTY_DBZ } from '../src/level2';
 import { sample, type Sweep, type Volume } from '../src/level2';
@@ -171,5 +173,24 @@ describe('live scans', () => {
     const cuts = [cut('a', 0.48, 0), cut('b', 0.48, 120), cut('c', 0.48, 240), cut('d', 1.8, 60), cut('e', 1.8, 420)];
     expect(choose(cuts, () => false).map((c) => c.key)).toEqual(['c', 'a', 'e']);
     expect(choose(cuts, (k) => 'ab'.includes(k)).map((c) => c.key)).toEqual(['b', 'a', 'e']);
+  });
+});
+
+describe('looking through the phone', () => {
+  it('turns with the phone', () => {
+    // Held upright with its back to the east: three.js should look along +x with +y up.
+    const q = toThree(mul(axisAngle([0, 0, 1], -Math.PI / 2), fromDeviceEuler(0, 90, 0)));
+    const near3 = (v: number[], w: number[]) => v.forEach((x, i) => expect(x).toBeCloseTo(w[i], 6));
+    near3(rotate(q, [0, 0, -1]), [1, 0, 0]); near3(rotate(q, [0, 1, 0]), [0, 1, 0]);
+  });
+  it('matches the camera picture that is on screen', () => {
+    expect(coverFov(1920, 1080, 1920, 1080)).toBeCloseTo(39.4, 1); // landscape: the short side
+    expect(coverFov(1080, 1920, 390, 844)).toBeCloseTo(65, 6); // tall phone: full height, sides cropped
+  });
+  it('lands on the place you picked, unless you wandered off', () => {
+    const n = new Nav(0, 0, 0);
+    n.visit(40, -83); expect(n.lat).toBeLessThan(39.8);
+    n.setLevel(0); expect(n.lat).toBeCloseTo(40, 9); expect(n.lon).toBeCloseTo(-83, 9);
+    n.visit(40, -83); n.move(10, 0); n.setLevel(0); expect(n.lat).toBeLessThan(39.8);
   });
 });

@@ -18,26 +18,38 @@ export class Nav {
   level = sliderAt(START_KM);
   /** Tilt you added on top of the automatic one. */
   tilt = 0;
+  /** A picked place, kept in the middle of the view until you move away; you land on it. */
+  private over: { lat: number; lon: number } | null = null;
   constructor(public lat: number, public lon: number, public heading: number) {}
 
   get height() { return heightAt(this.level); }
+  /** Still at the place picked, not wandered off. */
+  get anchored() { return !!this.over; }
   get grounded() { return this.level <= SNAP; }
   /** Looks down from high up, levels off on the way down, and looks slightly up from the ground. */
   get pitch() { return clamp(15 - 53 * this.level ** 1.5 + this.tilt, -89, 89); }
 
-  setLevel(v: number) { this.level = clamp(v, 0, 1); }
+  setLevel(v: number) {
+    this.level = clamp(v, 0, 1);
+    if (!this.over) return;
+    const back = this.grounded ? 0 : Math.min(40, this.height * 1.73); // puts it 30 degrees below the horizon
+    [this.lat, this.lon] = fromLocal(this.over.lat, this.over.lon, 0, -back);
+  }
   climb(dv: number) { this.setLevel(this.level + dv); }
   turn(deg: number) { this.heading = (((this.heading + deg) % 360) + 360) % 360; }
   lean(deg: number) { const p = this.pitch; this.tilt += clamp(p + deg, -89, 89) - p; }
   /** Move across the ground relative to the way you face. */
   move(right: number, forward: number) {
+    this.over = null;
     const s = Math.sin(this.heading * RAD), c = Math.cos(this.heading * RAD);
     const [lat, lon] = fromLocal(this.lat, this.lon, right * c + forward * s, forward * c - right * s);
     this.turn((lon - this.lon) * Math.sin(lat * RAD)); // north itself turns as you cross meridians
     this.lat = clamp(lat, 10, 72); this.lon = lon;
   }
-  /** The starting view, over a new place. */
-  reset(lat: number, lon: number, heading: number) { this.lat = lat; this.lon = lon; this.tilt = 0; this.level = sliderAt(START_KM); this.heading = heading; }
+  /** The starting view of a new place, from the south. */
+  visit(lat: number, lon: number) { this.over = { lat, lon }; this.tilt = this.heading = 0; this.setLevel(sliderAt(START_KM)); }
+  /** Face a direction exactly. */
+  face(heading: number, pitch: number) { this.heading = heading; this.lean(pitch - this.pitch); }
   faceNorth() { this.heading = 0; this.tilt = 0; }
 
   /**

@@ -3,13 +3,16 @@ import * as THREE from 'three';
 import { RAD, toLocal } from './geo';
 import type { FarJob, FarReply } from './far.worker';
 import type { Motion } from './grid';
+import { PhoneCamera } from './camera';
 import { attachGestures } from './gestures';
 import { NationMap, type Spot } from './map';
 import { choose, liveCuts, type Cut } from './live';
 import { COMPOSITE, HEIGHTS, latestComposite, latestStamp, layerUrl, product, timeOf, type Mosaic } from './mosaic';
 import { Nav } from './nav';
 import type { Hold, Job, Reply } from './near.worker';
+import { Orientation } from './orientation';
 import { run } from './pool';
+import { azAltFromDir, rotate, toThree } from './quat';
 import { CURVE, StormView, march, rampCss, type Eye } from './volume';
 import { groundAt, near } from './stations';
 
@@ -17,7 +20,7 @@ const MI = 0.621371, FT = 3280.84;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const stage = $('stage'), canvas = $<HTMLCanvasElement>('view'), marks = $<HTMLCanvasElement>('marks');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false, powerPreference: 'high-performance' });
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 400);
 camera.rotation.order = 'YXZ';
@@ -28,6 +31,9 @@ const nav = new Nav(39.8, -98.6, 0);
 /** Vertical field of view when flying; wider on tall phone screens so storms still fit across. */
 const flyFov = () => (stage.clientHeight > stage.clientWidth ? 72 : 55);
 const eye = (): Eye => ({ lat: nav.lat, lon: nav.lon, height: nav.height, ground: groundAt(nav.lat, nav.lon) });
+/** Looking around by moving the phone, and showing the camera behind the storms. Both only on the ground. */
+let looking = false, filming = false;
+const orientation = new Orientation(() => redraw()), sky = $<HTMLVideoElement>('sky'), phone = new PhoneCamera(sky);
 let origin: Spot = { lat: nav.lat, lon: nav.lon };
 /** Weakest rain drawn, and how solid storms look (0-1). */
 let minDbz = 20, strength = 0.85;
@@ -42,23 +48,29 @@ let still = Math.min(devicePixelRatio, 1.5);
 function draw() {
   const now = performance.now(), took = now - drawnAt;
   drawnAt = now;
-  if (moving() && took < 250) {
+  const live = moving() || looking;
+  if (live && took < 250) {
     still = Math.max(1, Math.min(devicePixelRatio, 2, 0.9 * still + 0.1 * pace * Math.sqrt(250 / took)));
     pace = Math.max(0.5, Math.min(1, pace * (took > 40 ? 0.93 : took < 24 ? 1.03 : 1)));
   }
   queued = false;
   const w = stage.clientWidth, h = stage.clientHeight;
-  const ratio = moving() ? Math.round(pace * 8) / 8 : still; // coarser while moving, sharp when still
+  const ratio = live ? Math.round(pace * 8) / 8 : still; // coarser while moving, sharp when still
   const fine = Math.min(devicePixelRatio, 2), size = `${w} ${h} ${ratio}`; // the compass marks stay sharp
   if (size !== sized) { // resizing throws the canvases away, so only when needed
     sized = size;
     renderer.setPixelRatio(ratio); renderer.setSize(w, h);
     marks.width = w * fine; marks.height = h * fine; marks.style.width = `${w}px`; marks.style.height = `${h}px`;
   }
-  camera.aspect = w / h; camera.fov = flyFov();
-  camera.rotation.set(nav.pitch * RAD, -nav.heading * RAD, 0);
+  camera.aspect = w / h; camera.fov = (filming && phone.fov(w, h)) || flyFov();
+  const held = looking && orientation.screen();
+  if (held) {
+    const { az, alt } = azAltFromDir(rotate(held, [0, 0, -1]));
+    nav.face(az, alt);
+    camera.quaternion.set(...toThree(held));
+  } else camera.rotation.set(nav.pitch * RAD, -nav.heading * RAD, 0);
   camera.updateProjectionMatrix(); camera.updateMatrixWorld();
-  storm.update(camera, eye(), { origin, strength, minDbz, pixel: (camera.fov * RAD) / (h * ratio) });
+  storm.update(camera, eye(), { origin, strength, minDbz, real: filming, pixel: (camera.fov * RAD) / (h * ratio) });
   renderer.render(scene, camera);
   drawMarks(w, h, fine);
   $('altitude-out').textContent = nav.grounded ? 'Ground' : `${(+(nav.height * FT).toPrecision(2)).toLocaleString()} ft`;
@@ -93,15 +105,15 @@ function drawMarks(w: number, h: number, ratio: number) {
 }
 
 const moving = attachGestures(canvas, nav, {
-  active: () => !national, changed: () => { $('probe').textContent = ''; redraw(); moved(); }, degPerPx: () => camera.fov / canvas.clientHeight,
+  active: () => !national && !looking, changed: () => { $('probe').textContent = ''; redraw(); moved(); }, degPerPx: () => camera.fov / canvas.clientHeight,
   aim: (p) => {
     const k = Math.tan((camera.fov / 2) * RAD) / (canvas.clientHeight / 2);
     return [(p.x - canvas.clientWidth / 2) * k, (canvas.clientHeight / 2 - p.y) * k];
   },
 });
 const altitude = $<HTMLInputElement>('altitude');
-altitude.oninput = () => { nav.setLevel(+altitude.value); redraw(); };
-$('compass').onclick = () => { nav.faceNorth(); redraw(); };
+altitude.oninput = () => { nav.setLevel(+altitude.value); if (!nav.grounded) stopLooking(); redraw(); };
+$('compass').onclick = () => { if (looking) return; nav.faceNorth(); redraw(); };
 
 /** Tap a storm to measure it. */
 let pressed = { x: 0, y: 0 };
@@ -198,7 +210,7 @@ const map = new NationMap($<HTMLCanvasElement>('map'), (at, covered) => {
   void go(at, station ? `Near ${station.name}` : 'Chosen place');
 });
 const FAR_EVERY = 5 * 60e3, MAP_EVERY = 2 * 60e3;
-let title = '';
+let title = '', atHome = false;
 async function askNation() {
   mapChecked = Date.now();
   if (!mapTime) status('Loading the national map…');
@@ -214,6 +226,7 @@ async function askNation() {
 }
 /** Switch between the national map and the 3D view, optionally closing in on a place. */
 function setNation(next: boolean, to?: Spot) {
+  if (next) stopLooking();
   if (next) map.here = centre && { lat: nav.lat, lon: nav.lon };
   national = next;
   document.body.classList.toggle('national', next);
@@ -230,15 +243,15 @@ $('nation').onclick = () => {
 };
 
 /** Show a place in 3D, and keep its scans up to date. */
-async function go(at: Spot, name: string) {
+async function go(at: Spot, name: string, home = false) {
   ++id;
   stop.abort(); stop = new AbortController(); // skip downloads for the last place
   shown = null; wanted = ''; farTime = 0;
   origin = centre = { ...at };
   storm.set('near', null); storm.set('far', null);
-  nav.reset(at.lat, at.lon, 0);
-  nav.move(0, -Math.min(40, nav.height / Math.tan(-nav.pitch * RAD))); // step back so the place is in the middle of the view
-  title = name;
+  nav.visit(at.lat, at.lon);
+  if (looking) nav.setLevel(0);
+  title = name; atHome = home;
   setNation(false, at);
   describe(); redraw(); status('Finding radar scans…');
   askFar(Date.now() - farChecked > FAR_EVERY);
@@ -319,17 +332,52 @@ function moved() {
   }, 1500);
 }
 
-$('here').onclick = () => {
+/** Find where you are and go there. */
+async function goHome(): Promise<boolean> {
   const mine = id; // dropped if you go somewhere else meanwhile
   status('Finding your location…');
-  const failed = (why: string) => { if (mine === id) notice(why); };
-  if (!isSecureContext || !navigator.geolocation) { failed('Your location needs a secure (https) page. Pick a place on the map instead.'); return; }
-  navigator.geolocation.getCurrentPosition(({ coords: { latitude: lat, longitude: lon } }) => {
-    if (mine !== id) return;
-    if (near(lat, lon).length) void go({ lat, lon }, 'Your location');
-    else failed('There is no US weather radar near you. Pick a place on the map instead.');
-  }, () => failed('Your location is not available. Pick a place on the map instead.'), { timeout: 15e3, maximumAge: 300e3 });
-};
+  try {
+    if (!isSecureContext || !navigator.geolocation) throw new Error('Your location needs a secure (https) page. Pick a place on the map instead.');
+    const { latitude: lat, longitude: lon } = await new Promise<GeolocationCoordinates>((found, failed) =>
+      navigator.geolocation.getCurrentPosition((p) => found(p.coords), () => failed(new Error('Your location is not available. Pick a place on the map instead.')), { timeout: 15e3, maximumAge: 300e3 }));
+    if (mine !== id) return false;
+    if (!near(lat, lon).length) throw new Error('There is no US weather radar near you. Pick a place on the map instead.');
+    void go({ lat, lon }, 'Your location', true);
+    return true;
+  } catch (e) {
+    if (mine === id) notice(message(e));
+    return false;
+  }
+}
+$('here').onclick = () => { stopLooking(); void goHome(); };
+
+function showToggles() {
+  $('look').classList.toggle('on', looking); $('camera').classList.toggle('on', filming);
+  sky.hidden = !filming;
+  redraw();
+}
+function stopLooking() {
+  if (!looking) return;
+  looking = filming = false;
+  orientation.stop(); phone.stop(); showToggles();
+}
+/** Stand on the ground and let the phone's movement turn the view. With the camera, that must be where you really are. */
+async function startLooking(film: boolean) {
+  const asked = orientation.allowed(); // first, while the tap still counts
+  if (!isSecureContext) { notice('This needs a secure (https) page.'); return; }
+  if (!await asked) { notice('Allow motion access to look around by moving the phone.'); return; }
+  looking = true; filming = film;
+  orientation.start(); showToggles();
+  setTimeout(() => { if (looking && !orientation.screen()) { stopLooking(); notice('This device has no compass to look around with.'); } }, 3000);
+  if (film) phone.start().then(redraw, () => { if (filming) { filming = false; phone.stop(); showToggles(); notice('The camera is not available.'); } });
+  if (film ? !(atHome && nav.anchored) : !centre) { if (!await goHome()) { stopLooking(); return; } }
+  else { if (national) setNation(false); nav.setLevel(0); }
+  if (!looking) return;
+  orientation.setPlace(nav.lat, nav.lon); redraw();
+}
+$('look').onclick = () => { if (looking && !filming) stopLooking(); else if (filming) { filming = false; phone.stop(); showToggles(); } else void startLooking(false); };
+$('camera').onclick = () => { if (filming) { filming = false; phone.stop(); showToggles(); } else void startLooking(true); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden && filming) phone.resume().catch(stopLooking); });
 
 $('ramp').style.background = rampCss();
 const slider = (id: string, set: (v: number) => string) => {
